@@ -24,8 +24,9 @@ Runtime Monitor 坚持纯本机观测、零世界数据库写入与零闲置性�
 
 ```
 projects/runtime-monitor/
-  AGENTS.md  DESIGN.md  README.md  package.json
+  AGENTS.md  DESIGN.md  README.md  package.json  tsconfig.json
   docs/implementation.md
+  types/api.d.ts        公开 API、核心快照与状态模型类型声明
   module/
     module.json  README.md
     scripts/
@@ -228,7 +229,7 @@ projects/runtime-monitor/
 | `probes.test.mjs` | `Hooks.on`/`once`/`off(hook, id)`/`off(hook, fn)` 兼容与 `Hooks.call` 返回 `false` 中断保持；`pre-monitor` 回调保留；Socket `onAny`/`onAnyOutgoing` 计数；DOM 捕获资源错误与 `TextureLoader`/`Sound` 失败采集；`libWrapper` 缺席、正常、异常格式三种适配器返回 |
 | `workbench.test.mjs` | `ApplicationV2` 夹具下六标签渲染与切换；`focus` 预填筛选；采样按钮与倒计时刷新；`core.noCanvas` 提示；`event-trace` 跳转按钮按激活状态显隐；`sidebar-layout` 动作注册与缺失回退；`Esc` 与焦点恢复 |
 
-`npm run check` 验证 `en.json` 与 `cn.json` 键集一致、脚本所用键全覆盖以及全部 `.mjs` 文件语法检查。
+`npm run check` 验证 `en.json` 与 `cn.json` 键集一致、脚本所用键全覆盖、全部 `.mjs` 文件语法检查以及 `tsc --noEmit` 类型检查。
 
 隔离实机验证重点（通过工作区 `tools/fvtt-dev.mjs --link runtime-monitor` 在独立测试世界副本运行）：
 - 以 GM 与普通玩家身份分别登录，验证均可打开本机诊断台并导出合法的 `schemaVersion: 1` JSON 快照。
