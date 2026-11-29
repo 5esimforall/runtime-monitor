@@ -9,6 +9,7 @@ import {
 import {classifyFrames, roundMs} from "./models.mjs";
 
 /** @typedef {import('../../types/api.d.ts').SamplerStatus} SamplerStatus */
+/** @typedef {import('../../types/api.d.ts').FrameSource} FrameSource */
 /** @typedef {import('../../types/api.d.ts').SocketChannelStat} SocketChannelStat */
 
 /**
@@ -71,10 +72,12 @@ export class DeepSampler {
   /** @type {Array<{ name: string; startTime: number; duration: number }>} */
   #longTasks = [];
   /** @type {number[]} */
-  #frameSamples = [];
-  /** @type {Map<string, { hookName: string; moduleId: string | null; calls: number; totalMs: number; maxMs: number }>} */
+  #tickerSamples = [];
+  /** @type {number[]} */
+  #rafSamples = [];
+  /** @type {Map<string, { hookName: string; moduleId: string | null; calls: number; asyncCalls: number; totalMs: number; maxMs: number }>} */
   #hookStats = new Map();
-  /** @type {Map<string, { moduleId: string; calls: number; totalMs: number; maxMs: number }>} */
+  /** @type {Map<string, { moduleId: string; calls: number; asyncCalls: number; totalMs: number; maxMs: number }>} */
   #moduleStats = new Map();
   /** @type {Map<string, { inCount: number; outCount: number; inBytesEst: number; outBytesEst: number; maxPayloadEst: number; scope: string; moduleId: string | null }>} */
   #socketBaseline = new Map();
@@ -174,7 +177,8 @@ export class DeepSampler {
     this.#sessionSeq += 1;
 
     this.#longTasks = [];
-    this.#frameSamples = [];
+    this.#tickerSamples = [];
+    this.#rafSamples = [];
     this.#hookStats.clear();
     this.#moduleStats.clear();
     this.#socketBaseline.clear();
@@ -230,10 +234,16 @@ export class DeepSampler {
       .sort((a, b) => b.totalMs - a.totalMs || b.calls - a.calls || a.moduleId.localeCompare(b.moduleId))
       .slice(0, MAX_TOP_SAMPLER_ITEMS);
 
+    const hasTicker = this.#tickerSamples.length > 0;
+    const primarySamples = hasTicker ? this.#tickerSamples : this.#rafSamples;
+    /** @type {FrameSource} */
+    const frameSource = hasTicker ? "ticker" : (this.#rafSamples.length > 0 ? "raf" : "none");
     const canvasCfg = this.#getCanvasConfig();
-    const frameSummary = classifyFrames(this.#frameSamples, {
+    const frameSummary = classifyFrames(primarySamples, {
       ...canvasCfg,
-      active: true
+      active: true,
+      source: frameSource,
+      mainThreadSamples: this.#rafSamples
     });
 
     const longTaskTotalMs = roundMs(this.#longTasks.reduce((acc, item) => acc + item.duration, 0));
@@ -251,12 +261,16 @@ export class DeepSampler {
       hooks,
       moduleHooks,
       frames: {
-        count: this.#frameSamples.length,
+        source: frameSummary.source,
+        count: primarySamples.length,
         fpsAvg: frameSummary.fpsAvg,
         fpsMin: frameSummary.fpsMin,
         p95FrameMs: frameSummary.p95FrameMs,
         maxFrameMs: frameSummary.maxFrameMs,
         dropSpikes: frameSummary.dropSpikes,
+        mainThreadP95Ms: frameSummary.mainThreadP95Ms,
+        mainThreadMaxMs: frameSummary.mainThreadMaxMs,
+        mainThreadSpikes: frameSummary.mainThreadSpikes,
         capFps: frameSummary.capFps,
         capStatus: frameSummary.capStatus
       },
@@ -282,8 +296,9 @@ export class DeepSampler {
    * @param {string} hookName
    * @param {string | null | undefined} moduleId
    * @param {number} durationMs
+   * @param {boolean} [isAsync]
    */
-  recordHook(hookName, moduleId, durationMs) {
+  recordHook(hookName, moduleId, durationMs, isAsync = false) {
     if (this.#status !== "sampling") return;
     const mod = typeof moduleId === "string" && moduleId ? moduleId : "unknown";
     const dt = Math.max(0, roundMs(durationMs));
@@ -291,31 +306,35 @@ export class DeepSampler {
 
     let hookStat = this.#hookStats.get(key);
     if (!hookStat) {
-      hookStat = {hookName, moduleId: moduleId ?? null, calls: 0, totalMs: 0, maxMs: 0};
+      hookStat = {hookName, moduleId: moduleId ?? null, calls: 0, asyncCalls: 0, totalMs: 0, maxMs: 0};
       this.#hookStats.set(key, hookStat);
     }
     hookStat.calls += 1;
+    if (isAsync) hookStat.asyncCalls += 1;
     hookStat.totalMs = roundMs(hookStat.totalMs + dt);
     if (dt > hookStat.maxMs) hookStat.maxMs = dt;
 
     let modStat = this.#moduleStats.get(mod);
     if (!modStat) {
-      modStat = {moduleId: mod, calls: 0, totalMs: 0, maxMs: 0};
+      modStat = {moduleId: mod, calls: 0, asyncCalls: 0, totalMs: 0, maxMs: 0};
       this.#moduleStats.set(mod, modStat);
     }
     modStat.calls += 1;
+    if (isAsync) modStat.asyncCalls += 1;
     modStat.totalMs = roundMs(modStat.totalMs + dt);
     if (dt > modStat.maxMs) modStat.maxMs = dt;
   }
 
   /**
-   * Record one animation frame interval (ms) during active sampling.
+   * Record one frame interval (ms) from either `"ticker"` or `"raf"` during active sampling.
    * @param {number} deltaMs
+   * @param {"ticker" | "raf"} [source]
    */
-  recordFrame(deltaMs) {
+  recordFrame(deltaMs, source = "raf") {
     if (this.#status !== "sampling") return;
     if (typeof deltaMs !== "number" || !Number.isFinite(deltaMs) || deltaMs <= 0) return;
-    this.#frameSamples.push(deltaMs);
+    if (source === "ticker") this.#tickerSamples.push(deltaMs);
+    else this.#rafSamples.push(deltaMs);
   }
 
   /**

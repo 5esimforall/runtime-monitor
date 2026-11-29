@@ -1,7 +1,12 @@
 // @ts-check
 import {MODULE_ID, SETTINGS} from "./constants.mjs";
 import {RuntimeController} from "./controller.mjs";
-import {installAssetFailureProbes, installHooksProbe, installSocketProbe} from "./probes.mjs";
+import {
+  installAssetFailureProbes,
+  installHooksProbe,
+  installLibWrapperObserver,
+  installSocketProbe
+} from "./probes.mjs";
 import {RuntimeMonitorApp} from "./workbench.mjs";
 
 /** @typedef {import('../../types/api.d.ts').MonitorFocusTarget} MonitorFocusTarget */
@@ -17,6 +22,7 @@ import {RuntimeMonitorApp} from "./workbench.mjs";
  * @param {Window} [env.win]
  * @param {typeof PerformanceObserver} [env.PerformanceObserverClass]
  * @param {() => { id?: string | null; name?: string | null } | null} [env.getScene]
+ * @param {Record<string, unknown>} [env.libWrapper]
  */
 export function bootstrapRuntimeMonitor(env = {}) {
   const HooksObj = env.HooksObj ?? globalThis.Hooks;
@@ -27,11 +33,18 @@ export function bootstrapRuntimeMonitor(env = {}) {
   const hooksProbe = installHooksProbe({
     HooksObj,
     isMeasuring: () => controller.isMeasuringHooks(),
-    onHookCall: (record, durationMs) => controller.onHookCall(record, durationMs),
+    onHookCall: (record, durationMs, isAsync) => controller.onHookCall(record, durationMs, isAsync),
     onHookGroupCall: (hookName, durationMs) => controller.onHookGroupCall(hookName, durationMs)
   });
   controller.attachHooksProbe(hooksProbe);
   RuntimeMonitorApp.setDefaultController(controller);
+
+  let libWrapperObserver = installLibWrapperObserver({libWrapper: env.libWrapper});
+  const ensureLibWrapperObserver = () => {
+    if (!libWrapperObserver.attached) {
+      libWrapperObserver = installLibWrapperObserver({libWrapper: env.libWrapper});
+    }
+  };
 
   /** @type {{ installed: boolean; dispose: () => void } | null} */
   let socketProbe = null;
@@ -75,7 +88,12 @@ export function bootstrapRuntimeMonitor(env = {}) {
       ? HooksObj.once.bind(HooksObj)
       : HooksObj.on.bind(HooksObj);
 
+    registerOnce("libWrapper.Ready", () => {
+      ensureLibWrapperObserver();
+    });
+
     registerOnce("init", () => {
+      ensureLibWrapperObserver();
       controller.onLifecyclePhase("init");
       const g = getGame();
       const f = getFoundry();
@@ -171,6 +189,7 @@ export function bootstrapRuntimeMonitor(env = {}) {
     hooksProbe,
     api,
     dispose() {
+      libWrapperObserver.dispose();
       socketProbe?.dispose();
       assetProbes?.dispose();
       hooksProbe.dispose();

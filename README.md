@@ -8,13 +8,13 @@
 
 - `module/`：可直接放入 Foundry `Data/modules/runtime-monitor/` 的零构建原生 ESM 模块。
   - `module/scripts/constants.mjs`：模块标识、默认采样时长、环形缓冲与容量上限枚举。
-  - `module/scripts/models.mjs`：栈帧归因解析、`WaterfallTracker`、Hook 竞争聚合、可选 `libWrapper` 归一化、帧率分类、有界字节估算、URL 归一化、`SocketTracker`、`FailedAssetTracker` 与非递归画布负载扫描。
+  - `module/scripts/models.mjs`：栈帧归因解析、`WaterfallTracker`、Hook 竞争聚合、可选 `libWrapper` 归一化、帧率与主线程双路分类、环境基线归一化、有界字节估算、URL 归一化、`SocketTracker`、`FailedAssetTracker` 与非递归画布负载扫描。
   - `module/scripts/snapshot.mjs`：`normalizeFocusTarget`、`buildSummary` 与 `schemaVersion: 1` `buildSnapshot`。
-  - `module/scripts/probes.mjs`：`Hooks` 探针、`Socket.IO` 旁路探针、静态资源失败探针与只读 `libWrapper` 适配器。
+  - `module/scripts/probes.mjs`：`Hooks` 探针（含 `pre-monitor` 原地包装计时与异步标记）、`Socket.IO` 旁路探针、静态资源失败探针（`buffered: true`）与 `libWrapper` 只读/注册旁路观察器。
   - `module/scripts/sampler.mjs`：限时深度采样状态机（`idle -> sampling -> completed`、单定时器自动停止、`longtask` 采集与不可变 `lastReport`）。
-  - `module/scripts/controller.mjs`：`RuntimeController`，协调瀑布生命周期、采样、按需画布扫描、报错计数与界面订阅。
+  - `module/scripts/controller.mjs`：`RuntimeController`，协调瀑布生命周期、双路帧采样（`canvas.app.ticker` + `rAF`）、按需画布与环境采集、报错计数与界面订阅。
   - `module/scripts/workbench.mjs`：`RuntimeMonitorApp`（`ApplicationV2` 直接构建 DOM、6 标签工作台、500ms 节流刷新、`data-focus-key` 焦点恢复与 `Esc` 清除搜索）。
-  - `module/scripts/main.mjs`：顶层安装早期 `Hooks` 观察器、`init` 注册设置/菜单/快捷键、`ready` 暴露 `RuntimeMonitorApi` 并向可选 `sidebar-layout` 注册动作。
+  - `module/scripts/main.mjs`：以 `"library": true` 优先级安装早期 `Hooks` 与 `libWrapper` 观察器、`init` 注册设置/菜单/快捷键、`ready` 暴露 `RuntimeMonitorApi` 并向可选 `sidebar-layout` 注册动作。
 - `types/`：`api.d.ts` 与 `foundry.d.ts` 类型声明（位于 `module/` 之外）。
 - `tools/`：`check-lang.mjs`、`check-syntax.mjs`、`package.mjs`。
 - `tests/`：`models.test.mjs`、`snapshot.test.mjs`、`sampler.test.mjs`、`probes.test.mjs`、`workbench.test.mjs`。

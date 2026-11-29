@@ -16,7 +16,9 @@ import {
 /** @typedef {import('../../types/api.d.ts').HookGroupSummary} HookGroupSummary */
 /** @typedef {import('../../types/api.d.ts').WrapperProbeResult} WrapperProbeResult */
 /** @typedef {import('../../types/api.d.ts').FrameStatsSummary} FrameStatsSummary */
+/** @typedef {import('../../types/api.d.ts').FrameSource} FrameSource */
 /** @typedef {import('../../types/api.d.ts').CanvasLoadSummary} CanvasLoadSummary */
+/** @typedef {import('../../types/api.d.ts').ClientEnvironmentSummary} ClientEnvironmentSummary */
 /** @typedef {import('../../types/api.d.ts').SocketChannelStat} SocketChannelStat */
 /** @typedef {import('../../types/api.d.ts').FailedAssetRecord} FailedAssetRecord */
 /** @typedef {import('../../types/api.d.ts').CapStatus} CapStatus */
@@ -353,18 +355,20 @@ export class WaterfallTracker {
    * Accumulate hook timing attributed to a module/package during active runs.
    * @param {string | null | undefined} moduleId
    * @param {number} durationMs
+   * @param {boolean} [isAsync]
    */
-  recordHookCall(moduleId, durationMs) {
+  recordHookCall(moduleId, durationMs, isAsync = false) {
     const id = typeof moduleId === "string" && moduleId ? moduleId : "unknown";
     const dt = Math.max(0, roundMs(durationMs));
     const activeRuns = this.#activeRuns();
     for (const run of activeRuns) {
       let stat = run.moduleHooks.get(id);
       if (!stat) {
-        stat = {moduleId: id, hookCount: 0, totalMs: 0, maxMs: 0};
+        stat = {moduleId: id, hookCount: 0, asyncCount: 0, totalMs: 0, maxMs: 0};
         run.moduleHooks.set(id, stat);
       }
       stat.hookCount += 1;
+      if (isAsync) stat.asyncCount += 1;
       stat.totalMs = roundMs(stat.totalMs + dt);
       stat.maxMs = Math.max(stat.maxMs, dt);
     }
@@ -605,7 +609,59 @@ export function resolveEffectiveFpsCap(rawMaxFps, performanceMode) {
 }
 
 /**
+ * Filter positive finite frame intervals within the rolling window.
+ * @param {unknown} samples
+ * @returns {number[]}
+ */
+function filterFrameSamples(samples) {
+  return (Array.isArray(samples) ? samples : [])
+    .slice(-FPS_WINDOW_SIZE)
+    .filter(v => typeof v === "number" && Number.isFinite(v) && v > 0);
+}
+
+/**
+ * Compute avg, P95, and max duration (ms) for a list of positive intervals.
+ * @param {number[]} valid
+ * @returns {{ avgMs: number; p95Ms: number; maxMs: number }}
+ */
+function summarizeIntervalStats(valid) {
+  if (!valid.length) return {avgMs: 0, p95Ms: 0, maxMs: 0};
+  let sum = 0;
+  let maxMs = 0;
+  for (const ms of valid) {
+    sum += ms;
+    if (ms > maxMs) maxMs = ms;
+  }
+  const sorted = [...valid].sort((a, b) => a - b);
+  const p95Idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * 0.95) - 1));
+  return {
+    avgMs: sum / valid.length,
+    p95Ms: roundMs(sorted[p95Idx]),
+    maxMs: roundMs(maxMs)
+  };
+}
+
+/**
+ * Summarize main-thread rAF intervals independently from canvas ticker FPS.
+ * @param {number[]} samples
+ * @returns {{ mainThreadP95Ms: number; mainThreadMaxMs: number; mainThreadSpikes: number }}
+ */
+function summarizeMainThreadSamples(samples) {
+  if (!samples.length) {
+    return {mainThreadP95Ms: 0, mainThreadMaxMs: 0, mainThreadSpikes: 0};
+  }
+  const {avgMs, p95Ms, maxMs} = summarizeIntervalStats(samples);
+  const threshold = Math.max(1000 / 60, avgMs) * DROP_SPIKE_MULTIPLIER;
+  return {
+    mainThreadP95Ms: p95Ms,
+    mainThreadMaxMs: maxMs,
+    mainThreadSpikes: samples.filter(ms => ms > threshold).length
+  };
+}
+
+/**
  * Classify frame timings against Foundry's `core.maxFPS`, `core.performanceMode`, and `core.noCanvas`.
+ * Distinguishes unmeasured idle state (`capStatus: "idle"`) from real frame drops (`"below-cap"`).
  * @param {number[]} samples Frame delta durations in milliseconds.
  * @param {object} [options]
  * @param {boolean} [options.noCanvas]
@@ -613,6 +669,8 @@ export function resolveEffectiveFpsCap(rawMaxFps, performanceMode) {
  * @param {number} [options.maxFPS]
  * @param {number} [options.performanceMode]
  * @param {boolean} [options.active]
+ * @param {FrameSource} [options.source]
+ * @param {number[]} [options.mainThreadSamples]
  * @returns {FrameStatsSummary}
  */
 export function classifyFrames(samples, options = {}) {
@@ -624,52 +682,56 @@ export function classifyFrames(samples, options = {}) {
     : 2;
   const capFps = resolveEffectiveFpsCap(rawMaxFps, performanceMode);
   const active = Boolean(options.active);
+  const explicitSource = options.source === "ticker" || options.source === "raf" || options.source === "none"
+    ? options.source
+    : undefined;
 
   if (noCanvas || !canvasReady) {
     return {
       active,
+      source: "none",
       fpsAvg: 0,
       fpsMin: 0,
       p95FrameMs: 0,
       maxFrameMs: 0,
       dropSpikes: 0,
+      mainThreadP95Ms: 0,
+      mainThreadMaxMs: 0,
+      mainThreadSpikes: 0,
       capFps,
       performanceMode,
       capStatus: "no-canvas"
     };
   }
 
-  const valid = (Array.isArray(samples) ? samples : [])
-    .slice(-FPS_WINDOW_SIZE)
-    .filter(v => typeof v === "number" && Number.isFinite(v) && v > 0);
-
+  const valid = filterFrameSamples(samples);
   if (!valid.length) {
+    const mtValid = Array.isArray(options.mainThreadSamples) ? filterFrameSamples(options.mainThreadSamples) : [];
+    const mtStats = summarizeMainThreadSamples(mtValid);
     return {
       active,
+      source: explicitSource ?? "none",
       fpsAvg: 0,
       fpsMin: 0,
       p95FrameMs: 0,
       maxFrameMs: 0,
       dropSpikes: 0,
+      ...mtStats,
       capFps,
       performanceMode,
-      capStatus: capFps === 0 ? "uncapped" : "below-cap"
+      capStatus: "idle"
     };
   }
 
-  let sum = 0;
-  let maxFrameMs = 0;
-  for (const ms of valid) {
-    sum += ms;
-    if (ms > maxFrameMs) maxFrameMs = ms;
-  }
-  const avgFrameMs = sum / valid.length;
+  const source = explicitSource && explicitSource !== "none" ? explicitSource : "raf";
+  const mtValid = Array.isArray(options.mainThreadSamples)
+    ? filterFrameSamples(options.mainThreadSamples)
+    : (source === "raf" ? valid : []);
+  const mtStats = summarizeMainThreadSamples(mtValid);
+
+  const {avgMs: avgFrameMs, p95Ms: p95FrameMs, maxMs: maxFrameMs} = summarizeIntervalStats(valid);
   const fpsAvg = round1(1000 / avgFrameMs);
   const fpsMin = round1(1000 / maxFrameMs);
-
-  const sorted = [...valid].sort((a, b) => a - b);
-  const p95Idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * 0.95) - 1));
-  const p95FrameMs = roundMs(sorted[p95Idx]);
 
   const targetFrameMs = capFps > 0 ? 1000 / capFps : Math.max(1000 / 60, avgFrameMs);
   const spikeThreshold = targetFrameMs * DROP_SPIKE_MULTIPLIER;
@@ -687,11 +749,13 @@ export function classifyFrames(samples, options = {}) {
 
   return {
     active,
+    source,
     fpsAvg,
     fpsMin,
     p95FrameMs,
-    maxFrameMs: roundMs(maxFrameMs),
+    maxFrameMs,
     dropSpikes,
+    ...mtStats,
     capFps,
     performanceMode,
     capStatus
@@ -1136,12 +1200,80 @@ function textureBytes(tex, seenTextures) {
 }
 
 /**
+ * Normalize an optional non-negative byte count, or return `null` when unavailable.
+ * @param {unknown} raw
+ * @returns {number | null}
+ */
+function normalizeOptionalBytes(raw) {
+  if (raw === null || raw === undefined) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
+}
+
+/**
+ * Normalize client hardware/WebGL/network baseline fields for reports and UI.
+ * @param {Partial<ClientEnvironmentSummary>} [input]
+ * @returns {ClientEnvironmentSummary}
+ */
+export function buildClientEnvironment(input = {}) {
+  const latencyRaw = input.latencyMs;
+  const latencyNum = latencyRaw === null || latencyRaw === undefined ? NaN : Number(latencyRaw);
+  const latencyMs = Number.isFinite(latencyNum) && latencyNum >= 0 ? Math.round(latencyNum) : null;
+
+  const gpuRenderer = typeof input.gpuRenderer === "string" && input.gpuRenderer.trim()
+    ? input.gpuRenderer.trim()
+    : null;
+
+  const maxTexRaw = input.maxTextureSize;
+  const maxTexNum = maxTexRaw === null || maxTexRaw === undefined ? NaN : Number(maxTexRaw);
+  const maxTextureSize = Number.isFinite(maxTexNum) && maxTexNum > 0 ? Math.round(maxTexNum) : null;
+
+  const webGL2 = typeof input.webGL2 === "boolean" ? input.webGL2 : null;
+  const softwareRenderer = Boolean(
+    input.softwareRenderer || (gpuRenderer && /swiftshader/i.test(gpuRenderer))
+  );
+
+  const perfRaw = Number(input.performanceMode);
+  const performanceMode = Number.isFinite(perfRaw) ? perfRaw : 2;
+  const fpsRaw = Number(input.maxFPS);
+  const maxFPS = Number.isFinite(fpsRaw) ? fpsRaw : 60;
+  const noCanvas = Boolean(input.noCanvas);
+
+  let viewport = null;
+  if (input.viewport && typeof input.viewport === "object") {
+    const w = Number(input.viewport.width);
+    const h = Number(input.viewport.height);
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+      viewport = {width: Math.round(w), height: Math.round(h)};
+    }
+  }
+
+  const dprRaw = input.devicePixelRatio;
+  const dprNum = dprRaw === null || dprRaw === undefined ? NaN : Number(dprRaw);
+  const devicePixelRatio = Number.isFinite(dprNum) && dprNum > 0 ? Math.round(dprNum * 100) / 100 : null;
+
+  return {
+    latencyMs,
+    gpuRenderer,
+    maxTextureSize,
+    webGL2,
+    softwareRenderer,
+    performanceMode,
+    maxFPS,
+    noCanvas,
+    viewport,
+    devicePixelRatio
+  };
+}
+
+/**
  * On-demand non-recursive DFS scan of the Foundry PIXI canvas stage and layers.
  * Checks `core.noCanvas`, `canvas.initialized`, and `canvas.ready` before traversing.
  * @param {object} [env]
  * @param {boolean} [env.noCanvas]
  * @param {typeof canvas} [env.canvas]
  * @param {{ id?: string | null; name?: string | null } | null} [env.scene]
+ * @param {number | null} [env.cacheTextureMemoryBytes]
  * @returns {CanvasLoadSummary}
  */
 export function scanCanvasLoad(env = {}) {
@@ -1150,6 +1282,11 @@ export function scanCanvasLoad(env = {}) {
   const scene = env.scene ?? cv?.scene ?? null;
   const sceneId = typeof scene?.id === "string" ? scene.id : null;
   const sceneName = typeof scene?.name === "string" ? scene.name : null;
+  const cacheTextureMemoryBytes = normalizeOptionalBytes(
+    "cacheTextureMemoryBytes" in env
+      ? env.cacheTextureMemoryBytes
+      : globalThis.foundry?.canvas?.TextureLoader?.approximateTotalMemoryUsage
+  );
 
   if (noCanvas || !cv) {
     return {
@@ -1165,7 +1302,8 @@ export function scanCanvasLoad(env = {}) {
       lightSources: 0,
       darknessSources: 0,
       visionSources: 0,
-      approxTextureMemoryBytes: 0
+      approxTextureMemoryBytes: 0,
+      cacheTextureMemoryBytes
     };
   }
 
@@ -1184,7 +1322,8 @@ export function scanCanvasLoad(env = {}) {
       lightSources: 0,
       darknessSources: 0,
       visionSources: 0,
-      approxTextureMemoryBytes: 0
+      approxTextureMemoryBytes: 0,
+      cacheTextureMemoryBytes
     };
   }
 
@@ -1257,6 +1396,7 @@ export function scanCanvasLoad(env = {}) {
     lightSources: countCollection(cv.effects?.lightSources),
     darknessSources: countCollection(cv.effects?.darknessSources),
     visionSources: countCollection(cv.effects?.visionSources),
-    approxTextureMemoryBytes
+    approxTextureMemoryBytes,
+    cacheTextureMemoryBytes
   };
 }

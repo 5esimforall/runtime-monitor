@@ -5,6 +5,7 @@ import {
   SocketTracker,
   WaterfallTracker,
   aggregateHookGroups,
+  buildClientEnvironment,
   classifyFrames,
   estimatePayloadBytes,
   normalizeAssetUrl,
@@ -99,7 +100,7 @@ test("WaterfallTracker handles concurrent phases, wall-clock totalMs, ring buffe
   tracker.beginPhase("canvasInit", 1100, "boot");
   tracker.beginPhase("ready", 1120, "boot");
   tracker.recordHookCall("mod-b", 45);
-  tracker.recordHookCall("mod-a", 5);
+  tracker.recordHookCall("mod-a", 5, true);
   tracker.endPhase("canvasInit", 1180, "boot");
   tracker.endPhase("ready", 1200, "boot");
   const boot = tracker.finishRun(1200, "boot");
@@ -110,8 +111,8 @@ test("WaterfallTracker handles concurrent phases, wall-clock totalMs, ring buffe
   assert.equal(boot.phases.find(p => p.name === "canvasInit")?.concurrent, true);
   assert.equal(boot.phases.find(p => p.name === "ready")?.concurrent, true);
   assert.deepEqual(boot.moduleHooks, [
-    {moduleId: "mod-b", hookCount: 1, totalMs: 45, maxMs: 45},
-    {moduleId: "mod-a", hookCount: 2, totalMs: 17, maxMs: 12}
+    {moduleId: "mod-b", hookCount: 1, asyncCount: 0, totalMs: 45, maxMs: 45},
+    {moduleId: "mod-a", hookCount: 2, asyncCount: 1, totalMs: 17, maxMs: 12}
   ]);
   assert.equal(tracker.getReadyMs(), 200);
 
@@ -133,11 +134,11 @@ test("WaterfallTracker handles concurrent phases, wall-clock totalMs, ring buffe
 
 test("aggregateHookGroups computes multi-module and multi-callback contention", () => {
   const entries = [
-    {hookName: "ready", id: 1, fnName: "a", once: true, order: 2, moduleId: "mod-a", attributionSource: /** @type {const} */ ("stack"), calls: 1, totalMs: 10, maxMs: 10},
-    {hookName: "ready", id: 2, fnName: "b", once: true, order: 1, moduleId: "mod-b", attributionSource: /** @type {const} */ ("stack"), calls: 1, totalMs: 5, maxMs: 5},
-    {hookName: "sameModTwice", id: 3, fnName: "c1", once: false, order: 3, moduleId: "mod-a", attributionSource: /** @type {const} */ ("stack"), calls: 0, totalMs: 0, maxMs: 0},
-    {hookName: "sameModTwice", id: 4, fnName: "c2", once: false, order: 4, moduleId: "mod-a", attributionSource: /** @type {const} */ ("stack"), calls: 0, totalMs: 0, maxMs: 0},
-    {hookName: "single", id: 5, fnName: "s", once: false, order: 5, moduleId: "mod-a", attributionSource: /** @type {const} */ ("stack"), calls: 1, totalMs: 1, maxMs: 1}
+    {hookName: "ready", id: 1, fnName: "a", once: true, order: 2, moduleId: "mod-a", attributionSource: /** @type {const} */ ("stack"), calls: 1, asyncCalls: 0, totalMs: 10, maxMs: 10},
+    {hookName: "ready", id: 2, fnName: "b", once: true, order: 1, moduleId: "mod-b", attributionSource: /** @type {const} */ ("stack"), calls: 1, asyncCalls: 1, totalMs: 5, maxMs: 5},
+    {hookName: "sameModTwice", id: 3, fnName: "c1", once: false, order: 3, moduleId: "mod-a", attributionSource: /** @type {const} */ ("stack"), calls: 0, asyncCalls: 0, totalMs: 0, maxMs: 0},
+    {hookName: "sameModTwice", id: 4, fnName: "c2", once: false, order: 4, moduleId: "mod-a", attributionSource: /** @type {const} */ ("stack"), calls: 0, asyncCalls: 0, totalMs: 0, maxMs: 0},
+    {hookName: "single", id: 5, fnName: "s", once: false, order: 5, moduleId: "mod-a", attributionSource: /** @type {const} */ ("stack"), calls: 1, asyncCalls: 0, totalMs: 1, maxMs: 1}
   ];
   const groups = aggregateHookGroups(entries);
   const byName = new Map(groups.map(g => [g.hookName, g]));
@@ -181,17 +182,32 @@ test("normalizeWrapperProbe safely normalizes absent, ok, and unreadable inputs 
   assert.deepEqual(normalizeWrapperProbe("bad"), {state: "unreadable", chains: []});
 });
 
-test("classifyFrames distinguishes no-canvas, MAX+60 uncapped, capped, and below-cap with spikes", () => {
+test("classifyFrames distinguishes no-canvas, idle, MAX+60 uncapped, ticker capped, and below-cap with spikes", () => {
   assert.equal(classifyFrames([16.7], {noCanvas: true, maxFPS: 60, performanceMode: 2}).capStatus, "no-canvas");
+
+  const idle = classifyFrames([], {maxFPS: 60, performanceMode: 2});
+  assert.equal(idle.capStatus, "idle");
+  assert.equal(idle.source, "none");
+  assert.equal(idle.fpsAvg, 0);
 
   const max60 = classifyFrames([8.3, 8.4, 8.2], {maxFPS: 60, performanceMode: 3});
   assert.equal(max60.capFps, 0);
   assert.equal(max60.capStatus, "uncapped");
+  assert.equal(max60.source, "raf");
 
-  const capped30 = classifyFrames(new Array(20).fill(33.3), {maxFPS: 30, performanceMode: 2});
-  assert.equal(capped30.capFps, 30);
-  assert.equal(capped30.capStatus, "capped");
-  assert.equal(capped30.dropSpikes, 0);
+  const capped30Ticker = classifyFrames(new Array(20).fill(33.3), {
+    maxFPS: 30,
+    performanceMode: 2,
+    source: "ticker",
+    mainThreadSamples: [...new Array(19).fill(16.7), 45.0]
+  });
+  assert.equal(capped30Ticker.source, "ticker");
+  assert.equal(capped30Ticker.capFps, 30);
+  assert.equal(capped30Ticker.capStatus, "capped");
+  assert.equal(capped30Ticker.fpsAvg, 30);
+  assert.equal(capped30Ticker.dropSpikes, 0);
+  assert.equal(capped30Ticker.mainThreadMaxMs, 45);
+  assert.equal(capped30Ticker.mainThreadSpikes, 1);
 
   const spiky60 = classifyFrames([16.7, 16.7, 45.0, 16.7, 50.0], {maxFPS: 60, performanceMode: 2});
   assert.equal(spiky60.capStatus, "below-cap");
@@ -289,6 +305,7 @@ test("scanCanvasLoad performs non-recursive DFS and respects noCanvas", () => {
   };
   const load = scanCanvasLoad({
     noCanvas: false,
+    cacheTextureMemoryBytes: 1024 * 1024,
     canvas: {
       initialized: true,
       ready: true,
@@ -317,4 +334,34 @@ test("scanCanvasLoad performs non-recursive DFS and respects noCanvas", () => {
   assert.equal(load.visionSources, 3);
   // Deduplicated 256x256 RGBA8 = 262144 bytes.
   assert.equal(load.approxTextureMemoryBytes, 256 * 256 * 4);
+  assert.equal(load.cacheTextureMemoryBytes, 1024 * 1024);
+});
+
+test("buildClientEnvironment detects SwiftShader software renderer and normalizes latency", () => {
+  const swift = buildClientEnvironment({
+    latencyMs: 38.6,
+    gpuRenderer: "Google SwiftShader",
+    maxTextureSize: 8192,
+    webGL2: true,
+    performanceMode: 2,
+    maxFPS: 60,
+    viewport: {width: 1920, height: 1080},
+    devicePixelRatio: 2
+  });
+  assert.equal(swift.latencyMs, 39);
+  assert.equal(swift.softwareRenderer, true);
+  assert.equal(swift.maxTextureSize, 8192);
+  assert.equal(swift.webGL2, true);
+  assert.deepEqual(swift.viewport, {width: 1920, height: 1080});
+  assert.equal(swift.devicePixelRatio, 2);
+
+  const invalid = buildClientEnvironment({
+    latencyMs: -10,
+    gpuRenderer: "  ",
+    maxTextureSize: -1
+  });
+  assert.equal(invalid.latencyMs, null);
+  assert.equal(invalid.gpuRenderer, null);
+  assert.equal(invalid.maxTextureSize, null);
+  assert.equal(invalid.softwareRenderer, false);
 });

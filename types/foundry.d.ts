@@ -46,10 +46,18 @@ declare namespace foundry {
         bringToFront?(): void;
       }
     }
+    namespace sidebar {
+      namespace apps {
+        class SupportDetails {
+          static getWebGLRendererInfo?(gl: unknown): string | null;
+        }
+      }
+    }
   }
 
   namespace canvas {
     class TextureLoader {
+      static approximateTotalMemoryUsage?: number;
       loadTexture(src: string, options?: Record<string, unknown>): Promise<unknown>;
     }
   }
@@ -119,11 +127,20 @@ declare var game: {
     localize(key: string): string;
     format(key: string, data?: Record<string, unknown>): string;
   };
+  time?: {
+    averageLatency?: number;
+  };
+  issues?: {
+    usabilityIssues?: Record<string, unknown>;
+  };
 };
 
 declare var canvas: {
   initialized?: boolean;
   ready?: boolean;
+  supported?: {
+    webGL2?: boolean;
+  };
   stage?: {
     children?: unknown[];
     filters?: unknown[] | null;
@@ -140,7 +157,27 @@ declare var canvas: {
     darknessSources?: { size?: number } | Iterable<unknown>;
     visionSources?: { size?: number } | Iterable<unknown>;
   };
-  app?: Record<string, unknown>;
+  app?: {
+    ticker?: {
+      add?(fn: (...args: unknown[]) => void, context?: unknown, priority?: number): void;
+      remove?(fn: (...args: unknown[]) => void, context?: unknown): void;
+      elapsedMS?: number;
+      deltaMS?: number;
+      FPS?: number;
+      maxFPS?: number;
+    };
+    renderer?: {
+      gl?: Record<string, any>;
+      context?: { gl?: Record<string, any> };
+    };
+    [key: string]: unknown;
+  };
+} | undefined;
+
+declare var PIXI: {
+  UPDATE_PRIORITY?: {
+    LOW?: number;
+  };
 } | undefined;
 
 declare var ui: {

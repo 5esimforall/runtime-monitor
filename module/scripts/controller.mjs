@@ -9,6 +9,7 @@ import {
   FailedAssetTracker,
   SocketTracker,
   WaterfallTracker,
+  buildClientEnvironment,
   classifyFrames,
   parseHookAttribution,
   scanCanvasLoad
@@ -18,6 +19,8 @@ import {DeepSampler} from "./sampler.mjs";
 import {buildSnapshot, buildSummary} from "./snapshot.mjs";
 
 /** @typedef {import('../../types/api.d.ts').CanvasLoadSummary} CanvasLoadSummary */
+/** @typedef {import('../../types/api.d.ts').ClientEnvironmentSummary} ClientEnvironmentSummary */
+/** @typedef {import('../../types/api.d.ts').FrameSource} FrameSource */
 /** @typedef {import('../../types/api.d.ts').FrameStatsSummary} FrameStatsSummary */
 /** @typedef {import('../../types/api.d.ts').HookGroupSummary} HookGroupSummary */
 /** @typedef {import('../../types/api.d.ts').RuntimeSnapshotEnvelope} RuntimeSnapshotEnvelope */
@@ -95,14 +98,68 @@ function createDefaultEnv() {
       const maxFPS = Number(safeGetSetting("core", "maxFPS", 60));
       const performanceMode = Number(safeGetSetting("core", "performanceMode", 2));
       const cv = globalThis.canvas;
+      const rawCacheMem = globalThis.foundry?.canvas?.TextureLoader?.approximateTotalMemoryUsage;
       return {
         noCanvas,
         canvasReady: Boolean(cv && cv.initialized !== false && cv.ready !== false),
         maxFPS,
         performanceMode,
         canvas: cv,
-        scene: cv?.scene ?? null
+        scene: cv?.scene ?? null,
+        textureCacheMemoryBytes: typeof rawCacheMem === "number" && Number.isFinite(rawCacheMem) ? rawCacheMem : null
       };
+    },
+    getClientEnvironment: () => {
+      const cv = globalThis.canvas;
+      const g = globalThis.game;
+      const latencyMs = typeof g?.time?.averageLatency === "number" ? g.time.averageLatency : null;
+
+      const gl = cv?.app?.renderer?.gl ?? cv?.app?.renderer?.context?.gl ?? null;
+      let gpuRenderer = null;
+      let maxTextureSize = null;
+      if (gl) {
+        try {
+          const supportCls = globalThis.foundry?.applications?.sidebar?.apps?.SupportDetails;
+          if (typeof supportCls?.getWebGLRendererInfo === "function") {
+            gpuRenderer = supportCls.getWebGLRendererInfo(gl) ?? null;
+          } else if (typeof gl.getExtension === "function" && typeof gl.getParameter === "function") {
+            const ext = gl.getExtension("WEBGL_debug_renderer_info");
+            if (ext && ext.UNMASKED_RENDERER_WEBGL !== undefined) {
+              gpuRenderer = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) ?? "") || null;
+            } else if (gl.RENDERER !== undefined) {
+              gpuRenderer = String(gl.getParameter(gl.RENDERER) ?? "") || null;
+            }
+          }
+        } catch {
+          gpuRenderer = null;
+        }
+        try {
+          if (typeof gl.getParameter === "function" && gl.MAX_TEXTURE_SIZE !== undefined) {
+            const sz = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
+            if (Number.isFinite(sz) && sz > 0) maxTextureSize = sz;
+          }
+        } catch {
+          maxTextureSize = null;
+        }
+      }
+
+      const webGL2 = typeof cv?.supported?.webGL2 === "boolean" ? cv.supported.webGL2 : null;
+      const softwareRenderer = Boolean(g?.issues?.usabilityIssues && "hardwareAccel" in g.issues.usabilityIssues);
+      const win = globalThis.window;
+      const viewport = win && typeof win.innerWidth === "number" && typeof win.innerHeight === "number"
+        ? {width: win.innerWidth, height: win.innerHeight}
+        : null;
+      const devicePixelRatio = win && typeof win.devicePixelRatio === "number" ? win.devicePixelRatio : null;
+
+      return buildClientEnvironment({
+        latencyMs,
+        gpuRenderer,
+        maxTextureSize,
+        webGL2,
+        softwareRenderer,
+        viewport,
+        devicePixelRatio
+      });
     },
     getLibWrapperEnv: () => ({
       modules: globalThis.game?.modules,
@@ -147,6 +204,7 @@ function createDefaultEnv() {
  */
 export class RuntimeController {
   #env;
+  #hasCustomClientEnv;
   #now;
   #waterfall;
   #socketTracker;
@@ -155,10 +213,17 @@ export class RuntimeController {
   /** @type {HooksProbeHandle | null} */
   #hooksProbe = null;
   /** @type {number[]} */
-  #frameSamples = [];
+  #tickerSamples = [];
+  /** @type {number[]} */
+  #rafSamples = [];
   /** @type {number | null} */
   #rafId = null;
   #lastFrameAt = 0;
+  /** @type {{ add?(fn: (...args: unknown[]) => void, context?: unknown, priority?: number): void; remove?(fn: (...args: unknown[]) => void, context?: unknown): void; elapsedMS?: number } | null} */
+  #tickerRef = null;
+  /** @type {(() => void) | null} */
+  #tickerCallback = null;
+  #lastTickerAt = 0;
   #workbenchOpen = false;
   /** @type {CanvasLoadSummary | null} */
   #lastCanvasLoad = null;
@@ -167,10 +232,11 @@ export class RuntimeController {
   /** @type {Set<() => void>} */
   #subscribers = new Set();
   #readyCompletionQueued = false;
+  #canvasReadyCompletionQueued = false;
 
   /**
    * @param {object} [options]
-   * @param {ReturnType<typeof createDefaultEnv>} [options.env]
+   * @param {Partial<ReturnType<typeof createDefaultEnv>>} [options.env]
    * @param {() => number} [options.now]
    * @param {() => number} [options.wallNow]
    * @param {typeof setTimeout} [options.setTimeoutFn]
@@ -179,6 +245,7 @@ export class RuntimeController {
    */
   constructor(options = {}) {
     this.#env = {...createDefaultEnv(), ...(options.env ?? {})};
+    this.#hasCustomClientEnv = typeof options.env?.getClientEnvironment === "function";
     this.#now = options.now ?? defaultPerfNow;
     const wallNow = options.wallNow ?? (() => Date.now());
 
@@ -230,7 +297,7 @@ export class RuntimeController {
 
   /** @returns {boolean} */
   isFrameLoopRunning() {
-    return this.#rafId !== null;
+    return this.#rafId !== null || this.#tickerRef !== null;
   }
 
   /**
@@ -245,20 +312,22 @@ export class RuntimeController {
    * Handle one Hook callback execution timing from `probes.mjs`.
    * @param {{ hookName: string; moduleId: string | null; attributionSource: string }} record
    * @param {number} durationMs
+   * @param {boolean} [isAsync]
    */
-  onHookCall(record, durationMs) {
+  onHookCall(record, durationMs, isAsync = false) {
     if (this.#waterfall.isActive()) {
       const attrId = record.moduleId ?? record.attributionSource ?? "unknown";
-      this.#waterfall.recordHookCall(attrId, durationMs);
+      this.#waterfall.recordHookCall(attrId, durationMs, isAsync);
     }
     if (this.#sampler.isActive()) {
-      this.#sampler.recordHook(record.hookName, record.moduleId, durationMs);
+      const modId = record.moduleId ?? (record.attributionSource === "pre-monitor" ? "pre-monitor" : null);
+      this.#sampler.recordHook(record.hookName, modId, durationMs, isAsync);
     }
   }
 
   /**
    * Handle aggregate Hook group execution completion from `Hooks.call` / `Hooks.callAll`.
-   * Used to close `init`/`setup`/`ready` phases cleanly after all listeners run.
+   * Used to close `init`/`setup`/`canvasReady`/`ready` phases cleanly after all listeners run.
    * @param {string} hookName
    * @param {number} _durationMs
    */
@@ -270,7 +339,18 @@ export class RuntimeController {
     } else if (hookName === "canvasInit") {
       this.#waterfall.endPhase("canvasInit", this.#now());
       this.#waterfall.beginPhase("loadTextures", this.#now());
+    } else if (hookName === "canvasReady") {
+      this.#completeCanvasReadyPhase();
     }
+  }
+
+  #completeCanvasReadyPhase() {
+    const endAt = this.#now();
+    this.#waterfall.endPhase("canvasReady", endAt);
+    if (!this.#waterfall.isBootActive()) {
+      this.#waterfall.finishRun(endAt, "scene");
+    }
+    this.#notifySubscribers();
   }
 
   /**
@@ -294,6 +374,7 @@ export class RuntimeController {
         this.#waterfall.beginPhase("setup", t, "boot");
         break;
       case "canvasTearDown":
+        this.#detachTicker();
         if (!this.#waterfall.isBootActive()) {
           this.#waterfall.startScene(scene, t);
           this.#waterfall.beginPhase("canvasTearDown", t, "scene");
@@ -321,9 +402,13 @@ export class RuntimeController {
         this.#waterfall.endPhase("canvasInit", t);
         if (scene) this.#waterfall.setSceneMeta(scene);
         this.#waterfall.beginPhase("canvasReady", t);
-        this.#waterfall.endPhase("canvasReady", t);
-        if (!this.#waterfall.isBootActive()) {
-          this.#waterfall.finishRun(t, "scene");
+        this.#syncFrameLoop();
+        if (!this.#canvasReadyCompletionQueued) {
+          this.#canvasReadyCompletionQueued = true;
+          queueMicrotask(() => {
+            this.#canvasReadyCompletionQueued = false;
+            this.#completeCanvasReadyPhase();
+          });
         }
         break;
       case "ready":
@@ -421,10 +506,39 @@ export class RuntimeController {
   /** @returns {FrameStatsSummary} */
   getFrameSummary() {
     const cfg = this.#env.getCanvasEnv();
-    return classifyFrames(this.#frameSamples, {
+    const hasTicker = this.#tickerSamples.length > 0;
+    const primarySamples = hasTicker ? this.#tickerSamples : this.#rafSamples;
+    /** @type {FrameSource} */
+    const source = hasTicker ? "ticker" : (this.#rafSamples.length > 0 ? "raf" : "none");
+    return classifyFrames(primarySamples, {
       ...cfg,
-      active: this.#rafId !== null
+      active: this.isFrameLoopRunning(),
+      source,
+      mainThreadSamples: this.#rafSamples
     });
+  }
+
+  /** @returns {ClientEnvironmentSummary} */
+  getClientEnvironment() {
+    const canvasCfg = this.#env.getCanvasEnv();
+    const rawEnv = typeof this.#env.getClientEnvironment === "function"
+      ? this.#env.getClientEnvironment()
+      : {};
+    return buildClientEnvironment(
+      this.#hasCustomClientEnv
+        ? {
+          noCanvas: canvasCfg.noCanvas,
+          maxFPS: canvasCfg.maxFPS,
+          performanceMode: canvasCfg.performanceMode,
+          ...rawEnv
+        }
+        : {
+          ...rawEnv,
+          noCanvas: canvasCfg.noCanvas,
+          maxFPS: canvasCfg.maxFPS,
+          performanceMode: canvasCfg.performanceMode
+        }
+    );
   }
 
   /**
@@ -436,7 +550,8 @@ export class RuntimeController {
     const summary = scanCanvasLoad({
       noCanvas: cfg.noCanvas,
       canvas: cfg.canvas,
-      scene: cfg.scene
+      scene: cfg.scene,
+      cacheTextureMemoryBytes: "textureCacheMemoryBytes" in cfg ? cfg.textureCacheMemoryBytes : undefined
     });
     this.#lastCanvasLoad = summary;
     this.#notifySubscribers();
@@ -490,10 +605,13 @@ export class RuntimeController {
     const hookCount = hookGroups.reduce((acc, g) => acc + g.count, 0);
     const activeModules = this.#env.getActiveModules().length;
     const sampleState = this.#sampler.getState();
+    const clientEnv = this.getClientEnvironment();
 
     return buildSummary({
       readyMs: this.#waterfall.getReadyMs(),
       lastSceneSwitchMs: this.#waterfall.getLastSceneSwitchMs(),
+      latencyMs: clientEnv.latencyMs,
+      softwareRenderer: clientEnv.softwareRenderer,
       frames: this.getFrameSummary(),
       activeModules,
       hookCount,
@@ -519,12 +637,15 @@ export class RuntimeController {
     const activeModules = this.#env.getActiveModules();
     const frames = this.getFrameSummary();
     const sampleState = this.#sampler.getState();
+    const clientEnv = this.getClientEnvironment();
     const contendedHooks = hookGroups.filter(g => g.contended).length;
     const hookCount = hookGroups.reduce((acc, g) => acc + g.count, 0);
 
     const summary = buildSummary({
       readyMs: this.#waterfall.getReadyMs(),
       lastSceneSwitchMs: this.#waterfall.getLastSceneSwitchMs(),
+      latencyMs: clientEnv.latencyMs,
+      softwareRenderer: clientEnv.softwareRenderer,
       frames,
       activeModules: activeModules.length,
       hookCount,
@@ -545,6 +666,7 @@ export class RuntimeController {
       worldId: meta.worldId,
       userRole: meta.userRole,
       summary,
+      environment: clientEnv,
       activeModules,
       waterfall: {
         boot: this.#waterfall.getBoot(),
@@ -584,20 +706,23 @@ export class RuntimeController {
   }
 
   /**
-   * Tear down active sampling timers and `rAF` frame loops.
+   * Tear down active sampling timers, `rAF` loop, and PIXI ticker listener.
    */
   dispose() {
     this.#workbenchOpen = false;
     this.#sampler.dispose();
     this.#stopFrameLoop();
+    this.#detachTicker();
     this.#subscribers.clear();
   }
 
   #syncFrameLoop() {
     if (this.#workbenchOpen || this.#sampler.isActive()) {
       this.#startFrameLoop();
+      this.#attachTicker();
     } else {
       this.#stopFrameLoop();
+      this.#detachTicker();
     }
   }
 
@@ -613,12 +738,12 @@ export class RuntimeController {
       const delta = current - this.#lastFrameAt;
       this.#lastFrameAt = current;
       if (delta > 0 && delta < 5000) {
-        this.#frameSamples.push(delta);
-        if (this.#frameSamples.length > FPS_WINDOW_SIZE) {
-          this.#frameSamples.shift();
+        this.#rafSamples.push(delta);
+        if (this.#rafSamples.length > FPS_WINDOW_SIZE) {
+          this.#rafSamples.shift();
         }
         if (this.#sampler.isActive()) {
-          this.#sampler.recordFrame(delta);
+          this.#sampler.recordFrame(delta, "raf");
         }
       }
       this.#rafId = this.#env.requestAnimationFrameFn(tick);
@@ -630,6 +755,66 @@ export class RuntimeController {
     if (this.#rafId === null) return;
     this.#env.cancelAnimationFrameFn(this.#rafId);
     this.#rafId = null;
+  }
+
+  #attachTicker() {
+    const cfg = this.#env.getCanvasEnv();
+    const ticker = cfg.noCanvas || !cfg.canvasReady ? null : cfg.canvas?.app?.ticker;
+    if (!ticker || typeof ticker.add !== "function" || typeof ticker.remove !== "function") {
+      if (this.#tickerRef) this.#detachTicker();
+      return;
+    }
+    if (this.#tickerRef === ticker && this.#tickerCallback) return;
+    if (this.#tickerRef && this.#tickerRef !== ticker) {
+      this.#detachTicker();
+    }
+
+    this.#lastTickerAt = this.#now();
+    const onTick = () => {
+      if (!this.#workbenchOpen && !this.#sampler.isActive()) {
+        this.#detachTicker();
+        return;
+      }
+      const current = this.#now();
+      const wallDelta = current - this.#lastTickerAt;
+      this.#lastTickerAt = current;
+      const elapsed = typeof ticker.elapsedMS === "number" ? ticker.elapsedMS : NaN;
+      const delta = Number.isFinite(elapsed) && elapsed > 0 && elapsed < 5000 ? elapsed : wallDelta;
+      if (delta > 0 && delta < 5000) {
+        this.#tickerSamples.push(delta);
+        if (this.#tickerSamples.length > FPS_WINDOW_SIZE) {
+          this.#tickerSamples.shift();
+        }
+        if (this.#sampler.isActive()) {
+          this.#sampler.recordFrame(delta, "ticker");
+        }
+      }
+    };
+
+    const priority = globalThis.PIXI?.UPDATE_PRIORITY?.LOW ?? -25;
+    try {
+      ticker.add(onTick, this, priority);
+      this.#tickerRef = ticker;
+      this.#tickerCallback = onTick;
+    } catch {
+      this.#tickerRef = null;
+      this.#tickerCallback = null;
+    }
+  }
+
+  #detachTicker() {
+    if (!this.#tickerRef || !this.#tickerCallback) {
+      this.#tickerRef = null;
+      this.#tickerCallback = null;
+      return;
+    }
+    try {
+      this.#tickerRef.remove?.(this.#tickerCallback, this);
+    } catch {
+      // Ignore teardown errors when canvas ticker is already destroyed.
+    }
+    this.#tickerRef = null;
+    this.#tickerCallback = null;
   }
 
   #notifySubscribers() {

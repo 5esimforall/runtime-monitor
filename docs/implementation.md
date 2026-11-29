@@ -12,13 +12,13 @@ Runtime Monitor 坚持纯本机观测、零世界数据库写入与零闲置性�
 | 启动阶段存在并发重叠 | `Game#setupGame`（`client/game.mjs:727-791`）在 `setup` 后并发启动 `canvas.initializing = initializeCanvas()` 与 `initializeUI()`、`DocumentSheetConfig.initializeSheets()`、`documentIndex.index()`，最后 `await this.canvas.initializing` 再置 `ready = true` 并调用 `Hooks.callAll("ready")` | 启动瀑布同时记录每条阶段的相对起止时间戳与总墙钟跨度；不把各阶段耗时直接相加当成总启动耗时 |
 | 无画布模式会跳过 PIXI 创建 | `Canvas#initialize`（`client/canvas/board.mjs:545`）在 `core.noCanvas` 为真时直接返回，不创建 `canvas.app`；空白场景走 `#drawBlank`（`:1209`） | 画布探测先检查 `game.settings.get("core", "noCanvas")`、`canvas?.initialized` 与 `canvas?.ready`，缺失时返回明确的非画布状态 |
 | `Hooks.off` 以引用等值匹配 | `Hooks.events` 只读暴露 `#events`（`client/helpers/hooks.mjs:20-58`）；`Hooks.once` 委托 `Hooks.on`（`:70`）；`Hooks.off(hook, fn)` 传入函数时以 `h.fn === fn` 匹配（`:98`）；`Hooks.call` 遇到回调返回 `false` 立即中止（`:146`） | 在 `Hooks.on` 包装回调时同步包装 `Hooks.off` 做 `(hook, originalFn) -> wrapperFn` 映射，并原样透传回调返回值以保留 `false` 拦截语义 |
-| 模块加载顺序早于 `init` | `client/client.mjs` 加载完成且各模组 `esmodules` 在 `init` 前执行；先于本模组加载的顶层 `Hooks.on` 无法在注册时抓栈 | 入口脚本顶层即安装 `Hooks` 观察器；此前已写入 `Hooks.events` 的回调在清单中保留 `id`/`fnName`/`once`，归因标记为 `pre-monitor` |
+| 模块加载顺序早于 `init` | `client/client.mjs` 与 `dist/server/views/view.mjs` 按优先级加载：`foundry.mjs`（2）→ `library` 模组（3/4）→ 游戏系统（5/6）→ 普通模组 `scripts`/`esmodules`（7/8） | 在 `module.json` 中声明 `"library": true` 使监视器先于系统与普通模组加载；顶层安装 `Hooks` 观察器时，对先前已写入 `Hooks.events` 且 `fn` 可写的 `pre-monitor` 回调原地安全包装计时（`dispose()` 还原），并保持 `Hooks.off(hook, originalFn)` 一致性 |
 | Socket.IO 事件监听边界 | `game.socket` 为 `socket.io-client` 4.8.1 实例；`Game.connect` 使用 `prependAny` 缓冲事件并于 `activateSocketListeners`（`client/game.mjs:1827`）`offAny`；`socket.js:724, 801` 提供 `onAny` 与 `onAnyOutgoing`（注：不含服务端 ack） | 通过 `onAny` / `onAnyOutgoing` 只读统计进出通道频次与有界浅层体量估算，不改写 `game.socket.emit`；`game.socket` 缺席时（如测试夹具）安全跳过 |
-| 原生 FPS 仪表非默认开启 | `Canvas#_configurePerformanceMode`（`client/canvas/board.mjs:843-899`）把 `core.maxFPS` 与 `core.performanceMode` 写入 `canvas.app.ticker.maxFPS`（`MAX` 模式 + `60` 档设为 `0` 即不限）；`canvas.fps.values` 仅在 `activateFPSMeter`（`:1426`）后更新 | 不读取未激活的 `canvas.fps.values` 作为唯一来源，也不篡改 `ticker.maxFPS`；仅在诊断台开启或限时深度采样期间运行独立 `rAF` 采样帧间隔 |
-| 资源加载失败不冒泡全局 `error` | `TextureLoader#load`（`client/canvas/loader.mjs:334-433`）与 `Sound#load`（`client/audio/sound.mjs:334-365`）在内部 `catch` 失败并记录日志，不向 `window` 派发错误；DOM 静态元素失败走 `window` 捕获阶段 `error` | 组合 `window` 捕获阶段静态标签 `error`、对 `TextureLoader.prototype.loadTexture` 与 `Sound.prototype.load` 的透明旁路观察，以及支持的浏览器 `PerformanceObserver("resource")` |
+| 渲染帧率与主线程 `rAF` 口径不同 | `Canvas##addListeners`（`client/canvas/board.mjs:1784`）在画布就绪后默认调用 `activateFPSMeter()`；`Canvas#_configurePerformanceMode`（`:843-899`）将 `core.maxFPS` 与 `core.performanceMode` 写入 `canvas.app.ticker.maxFPS`（`MAX` + `60` 档设为 `0` 表示不限），而浏览器 `requestAnimationFrame` 不受 `core.maxFPS` 限速 | 不篡改 `ticker.maxFPS`；打开诊断台或深度采样期间同时观测 `canvas.app.ticker`（优先用于对照 `core.maxFPS`）与浏览器 `rAF`（独立度量主线程帧间隔与尖峰）；无样本时归类为 `"idle"` 而非 `"below-cap"`；关闭窗口且未深度采样时立即停止 `rAF` 与 ticker 监听 |
+| 资源加载失败不冒泡全局 `error` | `TextureLoader#load`（`client/canvas/loader.mjs:334-433`）与 `Sound#load`（`client/audio/sound.mjs:334-365`）在内部 `catch` 失败并记录日志，不向 `window` 派发错误；DOM 静态元素失败走 `window` 捕获阶段 `error` | 组合 `window` 捕获阶段静态标签 `error`、对 `TextureLoader.prototype.loadTexture` 与 `Sound.prototype.load` 的透明旁路观察，以及 `PerformanceObserver("resource")`（`buffered: true`，补齐早期 4xx/5xx 资源） |
 | `longtask` 属于可选浏览器能力 | `PerformanceObserver` 并非所有引擎都支持 `"longtask"`（Firefox / Safari / jsdom 受限） | 接入前检测 `typeof PerformanceObserver === "function"` 及 `supportedEntryTypes?.includes("longtask")` 并包裹 `try/catch`，仅在采样期间挂载 |
 | 快捷键与菜单注册时机 | `game.keybindings.register` 必须在 `init` 中调用（`client/helpers/interaction/client-keybindings.mjs:166` 在 `bindings` 初始化后抛错）；`registerMenu` 支持 `restricted: false`（`client/helpers/client-settings.mjs:185`） | 在 `init` 注册客户端设置、非受限菜单（GM 与玩家均可打开）与默认未绑定快捷键 |
-| `libWrapper` 无核心注册表 | Foundry 13.351 核心不含方法包装登记表；`lib-wrapper` 为可选第三方库 | 适配器在运行时只读检测 `game.modules.get("lib-wrapper")?.active` 与公开可读链信息，经结构归一化与异常兜底；不可用或不可读时降级为纯 `Hooks` 视图 |
+| `libWrapper` 无核心注册表 | Foundry 13.351 核心不含方法包装登记表；`lib-wrapper` 为可选第三方库且仅公开 `register` / `unregister` / `unregister_all` | 适配器在运行时只读探测可读链结构；若对象非回退且 `register` 可写，另通过模块私有 `WeakMap` 旁路观察 `register`/`unregister`/`unregister_all`（于顶层、`libWrapper.Ready` 与 `init` 安装）；冻结或不可读时平稳降级为 `"unreadable"` |
 
 ## 2. 目录结构
 
@@ -44,7 +44,7 @@ projects/runtime-monitor/
   tools/              check-lang.mjs、语法检查与打包脚本
 ```
 
-`module.json`：id `runtime-monitor`，标题 `Runtime Monitor · 运行态监视器`，版本 `0.1.0`，兼容 `minimum 13 / verified 13.351 / maximum 13`，**不声明任何 `requires`**。语言映射沿用工作区惯例（`en` 与 `cn`/`zh`/`zh-CN`/`zh-Hans` 指向 `lang/cn.json`），本地化键前缀为 `RUNTIMEMONITOR.`。
+`module.json`：id `runtime-monitor`，标题 `Runtime Monitor · 运行态监视器`，版本 `0.1.0`，`"library": true`，兼容 `minimum 13 / verified 13.351 / maximum 13`，**不声明任何 `requires`**。语言映射沿用工作区惯例（`en` 与 `cn`/`zh`/`zh-CN`/`zh-Hans` 指向 `lang/cn.json`），本地化键前缀为 `RUNTIMEMONITOR.`。
 
 ## 3. 领域术语
 
@@ -81,25 +81,28 @@ projects/runtime-monitor/
       startMs: number, endMs: number | null, durationMs: number | null, concurrent: boolean }
   ],
   moduleHooks: [
-    { moduleId: string, hookCount: number, totalMs: number, maxMs: number }
+    { moduleId: string, hookCount: number, asyncCount: number, totalMs: number, maxMs: number }
   ]
 }
 ```
 
 ### Hook 挂载与可选包装链模型
 
-- `HookEntryRecord`：`{ hookName, id, fnName, once, order, moduleId, attributionSource: "stack" | "pre-monitor" | "unknown", calls, totalMs, maxMs }`。
+- `HookEntryRecord`：`{ hookName, id, fnName, once, order, moduleId, attributionSource: "stack" | "pre-monitor" | "unknown", calls, asyncCalls, totalMs, maxMs }`。
 - `HookGroupSummary`：按 `hookName` 汇总 `{ hookName, count, moduleCount, contended, totalMs, maxMs, entries }`。当 `moduleIds.size > 1` 或 `entries.length > 1` 时标记为竞争候选（视图支持筛选“多模组竞争”或“多回调”）。
-- `WrapperProbeResult`：外部 `libWrapper` 只读探针输出必须经 `normalizeWrapperProbe(raw)` 归一化为 `{ state: "ok" | "absent" | "unreadable", chains: [{ target, contended, wrappers: [{ moduleId, mode, order }] }] }`。任何字段异常只产生 `"unreadable"`，绝不抛出未捕获异常。
+- `WrapperProbeResult`：外部 `libWrapper` 只读探针及非侵入注册观察器输出经 `normalizeWrapperProbe(raw)` 归一化为 `{ state: "ok" | "absent" | "unreadable", chains: [{ target, contended, wrappers: [{ moduleId, mode, order }] }] }`。任何字段异常或冻结不可写只产生 `"unreadable"`，绝不抛出未捕获异常。
 
-### 帧率、长任务与通用画布负载
+### 帧率、长任务、通用画布负载与环境基线
 
 - **帧率与帧时间分类**（滚动窗口最近 120 帧）：
-  - 根据 `core.maxFPS` 与 `core.performanceMode`（与 `Canvas#_configurePerformanceMode` 规则一致：`mode === MAX && fps === 60` 时有效上限为 `0` 表示不限）判定状态：`no-canvas`、`uncapped`、`capped`（均值接近有效上限且无明显尖峰）、`below-cap`（均值低于上限或存在 > 2× 目标帧间隔的掉帧尖峰）。
-  - 产出 `{ active, fpsAvg, fpsMin, p95FrameMs, maxFrameMs, dropSpikes, capFps, performanceMode, capStatus }`。
+  - 优先采集 `canvas.app.ticker` 帧间隔（`source: "ticker"`）与 `core.maxFPS` / `core.performanceMode`（与 `Canvas#_configurePerformanceMode` 规则一致：`mode === MAX && fps === 60` 时有效上限为 `0` 表示不限）对照；缺失 ticker 时退回 `rAF`（`source: "raf"`）。同时基于 `rAF` 间隔独立输出 `mainThreadP95Ms`、`mainThreadMaxMs` 与 `mainThreadSpikes`。
+  - 状态枚举：`no-canvas`、`idle`（画布可用但尚无帧样本，不误报 `warn`）、`uncapped`、`capped`（均值接近有效上限且无明显尖峰）、`below-cap`（均值低于上限或存在 > 2× 目标帧间隔的掉帧尖峰）。
+  - 产出 `{ active, source, fpsAvg, fpsMin, p95FrameMs, maxFrameMs, dropSpikes, mainThreadP95Ms, mainThreadMaxMs, mainThreadSpikes, capFps, performanceMode, capStatus }`。
 - **画布对象概览**（仅在打开画布标签、点击刷新或生成快照时按需遍历，不在每帧执行）：
-  - `{ available, reason, sceneId, sceneName, layerPlaceables, totalPlaceables, displayObjects, activeFilters, blurFilters, lightSources, darknessSources, visionSources, approxTextureMemoryBytes }`。
-  - `displayObjects` 与 `activeFilters` 通过深度优先非递归栈遍历 `canvas.stage` 子节点计数获得，无任何第三方特效模组特判。
+  - `{ available, reason, sceneId, sceneName, layerPlaceables, totalPlaceables, displayObjects, activeFilters, blurFilters, lightSources, darknessSources, visionSources, approxTextureMemoryBytes, cacheTextureMemoryBytes }`。
+  - `displayObjects` 与 `activeFilters` 通过深度优先非递归栈遍历 `canvas.stage` 子节点计数获得，无任何第三方特效模组特判；同时并行读取 Foundry 原生 `TextureLoader.approximateTotalMemoryUsage` 作为 `cacheTextureMemoryBytes`。
+- **本机环境基线**（`ClientEnvironmentSummary`）：
+  - 只读读取 `game.time.averageLatency`、既有 WebGL 上下文渲染器名称（复用 `SupportDetails.getWebGLRendererInfo` 或 `WEBGL_debug_renderer_info`）、`MAX_TEXTURE_SIZE`、`canvas.supported.webGL2`、SwiftShader / `hardwareAccel` 软件渲染标志、性能模式、帧率上限、视口与 DPR（绝不新建临时 `<canvas>`）。
 
 ### Socket 通道统计与有界体量估算
 
@@ -128,6 +131,7 @@ projects/runtime-monitor/
   userRole,         // 当前用户角色名称（如 GAMEMASTER / PLAYER）
   data: {
     summary,
+    environment,    // 本机延迟、GPU 渲染器、最大纹理、WebGL2 与软件渲染检测
     activeModules,  // [{ id, title, version }]
     waterfall,      // { boot, scenes }
     hooks,          // 聚合后的 Hook 清单与耗时排行（受条数上限保护）
@@ -142,26 +146,26 @@ projects/runtime-monitor/
 ```
 
 `summary()` 同步返回轻量投影（不触发画布全树遍历与大数组拷贝）：
-`{ status: "ok" | "warn", readyMs, lastSceneSwitchMs, fpsAvg, capFps, capStatus, activeModules, hookCount, contendedHooks, failedAssets, socketEventsTotal, sampling: { state, remainingMs }, errorModuleCount }`。
+`{ status: "ok" | "warn", readyMs, lastSceneSwitchMs, latencyMs, fpsAvg, capFps, capStatus, activeModules, hookCount, contendedHooks, failedAssets, socketEventsTotal, sampling: { state, remainingMs }, errorModuleCount }`（当存在失败资源、模块错误、`capStatus === "below-cap"` 或软件 WebGL 渲染时标为 `"warn"`，空闲未采样 `"idle"` 保持 `"ok"`）。
 
 ## 5. 探针、采样状态机与零闲置开销
 
 ### 低开销探针管线（`probes.mjs`）
 
 1. **Hooks 归因与按需计时**：
-   - 在脚本加载阶段包装 `Hooks.on`、`Hooks.off`、`Hooks.call`、`Hooks.callAll`（在 `Hooks` 原生静态方法之上）。
+   - 在脚本加载阶段包装 `Hooks.on`、`Hooks.off`、`Hooks.call`、`Hooks.callAll`（在 `Hooks` 原生静态方法之上），并对此前已写入 `Hooks.events` 且 `fn` 可写的 `pre-monitor` 条目原地安全包装计时（`dispose()` 还原）。
    - `Hooks.on(hook, fn, options)` 仅在注册瞬间解析一次 `new Error().stack`，提取首个命中 `/modules/<id>/` 或 `/systems/<id>/` 的栈帧记录归因；同时为回调建立轻量包装器，记录 `(hook, originalFn) -> wrapperFn` 的一对多列表以便 `Hooks.off(hook, originalFn)` 精准移除。
-   - **零闲置耗时开关**：包装器内部仅判断单个布尔标志 `isMeasuringHooks()`；处于 `boot` 阶段或 `sampling` 阶段时用 `performance.now()` 记录单次耗时并累计到对应回调与模组，其余时间直接透传 `fn.apply(this, args)` 并返回原始值。
-   - `Hooks.call` / `Hooks.callAll` 仅在阶段标记或 `sampling` 激活时统计整个 `hookName` 的总耗时，从而兼顾 `pre-monitor` 回调的总耗时可见性。
+   - **零闲置耗时开关与异步标记**：包装器内部仅判断单个布尔标志 `isMeasuringHooks()`；处于 `boot`、`scene` 切换或 `sampling` 阶段时用 `performance.now()` 记录同步主线程耗时，通过同步 `isThenable(result)` 标记 `asyncCalls`（不向返回 Promise 附加 `.then()`/`.finally()` 以免改变未捕获拒绝语义），其余时间直接透传 `fn.apply(this, args)` 并返回原始值。
+   - `Hooks.call` / `Hooks.callAll` 仅在阶段标记或 `sampling` 激活时统计整个 `hookName` 的总耗时，并通知控制器在所有监听器完成后关闭 `init`、`canvasReady` 与 `ready` 阶段跨度。
 2. **Socket 旁路观察**：
    - 若 `game.socket?.onAny` 与 `onAnyOutgoing` 可用，在初始化后挂载轻量监听器更新频道计数器；`sampling` 激活期间额外向当前采样会话写入窗口内增量与单包峰值。
 3. **失败静态资源捕获**：
    - `window.addEventListener("error", onResourceError, true)` 过滤 `IMG`、`AUDIO`、`VIDEO`、`LINK`、`SCRIPT` 元素的加载失败；
    - 对 `foundry.canvas?.TextureLoader?.prototype?.loadTexture` 与 `foundry.audio?.Sound?.prototype?.load` 安装透明只读包装：不改变参数、返回值与抛错，仅在返回空值/抛错或 `sound.failed === true` 时登记失败 URL 与当前 `canvas.scene` 上下文；
-   - 浏览器支持 `PerformanceObserver` 的 `resource` 条目且暴露 `responseStatus >= 400` 时作为补充（带特征探测与去重）。
-4. **局部错误计数与可选 `libWrapper` 探查**：
+   - 浏览器支持 `PerformanceObserver` 的 `resource` 条目且暴露 `responseStatus >= 400` 时作为补充（启用 `buffered: true` 并带特征探测与去重）。
+4. **局部错误计数与 `libWrapper` 注册观察**：
    - 监听 `Hooks.on("error", ...)` 统计按模组归因的异常次数（不保留完整堆栈历史，完整历史由 `event-trace` 承担）。
-   - `readLibWrapperChains()` 仅在用户查看代码接管标签或生成快照时调用：检查 `game.modules.get("lib-wrapper")?.active`，只尝试读取公开/可读的包装链表并经 `normalizeWrapperProbe` 校验，不写入任何状态、不依赖私有字段。
+   - `installLibWrapperObserver()` 在顶层、`libWrapper.Ready` 与 `init` 检查 `globalThis.libWrapper`（非回退且 `register` 可写时），以模块私有 `WeakMap` 旁路记录 `register` / `unregister` / `unregister_all` 调用；`readLibWrapperChains()` 优先读取公开链接口与该观察器记录并经 `normalizeWrapperProbe` 校验，对象冻结或不可读时平稳退回 `"unreadable"`。
 
 ### 限时深度采样状态机（`sampler.mjs`）
 
@@ -170,9 +174,9 @@ projects/runtime-monitor/
 - **采样期间开启、结束即停的能力**：
   - 打开 `isMeasuringHooks()` 细粒度计时；
   - 若 `PerformanceObserver.supportedEntryTypes?.includes("longtask")`，临时启用 `longtask` 观察器（上限 100 条），结束立即 `disconnect()`；
-  - 确保 `rAF` 帧时间采样运行，统计窗口内 `p95FrameMs`、`maxFrameMs` 与尖峰次数；若工作台窗口未打开，结束即 `cancelAnimationFrame()`；
+  - 确保 `canvas.app.ticker` 与 `rAF` 双路帧间隔采样运行，统计窗口内主画面 `p95FrameMs`/`maxFrameMs`/`dropSpikes` 及主线程 `mainThreadP95Ms`/`mainThreadMaxMs`；若工作台窗口未打开，结束即停止两路循环；
   - 记录窗口起止期间各 Socket 频道的增量频次与峰值体量。
-- 到期自动停止或手动 `stop()` 时：清除定时器、断开 `longtask` 观察器、生成不可变的 `lastReport`（保留 Top N Hook 热点、帧时间分位、长任务与 Socket 突发榜）、通知控制器刷新工作台视图。
+- 到期自动停止或手动 `stop()` 时：清除定时器、断开 `longtask` 观察器、生成不可变的 `lastReport`（保留 Top N Hook 热点、异步调用计数、双路帧时间分位、长任务与 Socket 突发榜）、通知控制器刷新工作台视图。
 
 ## 6. 工作台视图与交互（`workbench.mjs`）
 
@@ -181,17 +185,17 @@ projects/runtime-monitor/
 ### 结构与行为
 
 - **顶部状态与操作条**（跨标签常驻）：
-  - 本机健康指示与当前 `moduleId` / `hookName` 过滤标签（可一键清除）；
+  - 本机健康指示（含空闲 `-- FPS`、服务端延迟与启动耗时）与当前 `moduleId` / `hookName` 过滤标签（可一键清除）；
   - 限时采样控制：15 秒 / 30 秒启动按钮，采样中显示实时倒计时与“立即停止”；
   - “导出快照 JSON”按钮：调用 `snapshot.mjs` 构建 `schemaVersion: 1` 对象并触发 `foundry.utils.saveDataToFile`（测试或非浏览器下载环境回退为可复制提示）。
 - **六个观测标签**：
-  - `startup`（启动瀑布）：展示 `boot` 与最近场景切换阶段条，以及按模组累计 Hook 耗时表；点击模组行可筛选 `hooks` 标签或按需跳转到 `event-trace`。
-  - `hooks`（代码接管）：展示 `Hooks` 挂载清单（含 `pre-monitor` 标识、顺序、`once` 与竞争高亮）及可选只读 `libWrapper` 包装链区；支持按 Hook、模组或“仅看竞争入口”筛选。
-  - `canvas`（帧率与画布）：展示实时 FPS、帧时间波动、与 `core.maxFPS`/`core.performanceMode` 的对比结论（含 `core.noCanvas` 提示），以及按图层置入物、总显示对象、活跃滤镜、光源/视野源与近似纹理内存；提供“刷新画布扫描”按钮，不自动每帧遍历场景树。
+  - `startup`（启动瀑布）：展示 `boot` 与最近场景切换阶段条（含非零 `canvasReady` 钩子链跨度），以及按模组累计同步 Hook 耗时表与异步标记；点击模组行可筛选 `hooks` 标签或按需跳转到 `event-trace`。
+  - `hooks`（代码接管）：展示 `Hooks` 清单（含 `pre-monitor`、`once`、`async`、顺序与竞争高亮）及可选 `libWrapper` 包装链区；支持按 Hook、模组或“仅看竞争入口”筛选。
+  - `canvas`（帧率与画布）：展示帧率来源（`PIXI Ticker` / `浏览器 rAF`）、实时 FPS、主线程 P95/最大帧间隔、与 `core.maxFPS`/`core.performanceMode` 的对比结论（含 `idle` 与 `core.noCanvas` 提示），按图层置入物、总显示对象、活跃/模糊滤镜、光源/视野源、舞台纹理显存估算与 `TextureLoader` GPU 缓存估算，以及本机环境基线卡片（延迟、GPU 渲染器、SwiftShader 警告、最大纹理、WebGL2 与性能模式）；提供“刷新画布扫描”按钮，不自动每帧遍历场景树。
   - `socket`（Socket 流量）：区分核心通道与模组通道，按收发频次、近似体量与单包峰值排序；点击模组通道可定位到对应模组筛选。
   - `assets`（失败资源）：列出会话内去重后的失败静态资源 URL、类型、次数、时间与触发场景，支持按类型筛选与复制路径。
-  - `sampler`（深度采样）：展示最近一次完成或正在进行的深度采样明细（Hook 耗时热点、长任务阻塞、帧时间尖峰与 Socket 突发排行）及快捷导出入口。
-- **刷新与焦点**：窗口打开期间每 `500ms` 节流刷新动态读数（帧率、倒计时、Socket 增量），关闭窗口（`close`）立即停止定时刷新与空闲 `rAF`；重绘时依据 `data-focus-key` 恢复当前控件焦点，搜索框在 `Esc` 时先清空查询再交由 Foundry 关闭窗口。
+  - `sampler`（深度采样）：展示最近一次完成或正在进行的深度采样明细（同步 Hook 耗时热点与异步标记、长任务阻塞、帧时间尖峰与 Socket 突发排行）及快捷导出入口。
+- **刷新与焦点**：窗口打开期间每 `500ms` 节流刷新动态读数（帧率、倒计时、Socket 增量），关闭窗口（`close`）立即停止定时刷新与空闲帧采样；重绘时依据 `data-focus-key` 恢复当前控件焦点，搜索框在 `Esc` 时先清空查询再交由 Foundry 关闭窗口。
 
 ## 7. 公开 API 与低耦合协作（`main.mjs`）
 
@@ -223,11 +227,11 @@ projects/runtime-monitor/
 
 | 测试文件 | 覆盖重点 |
 | --- | --- |
-| `models.test.mjs` | 栈帧归因解析（`/modules/<id>/`、`/systems/<id>/`、未知回退）；并发阶段瀑布计算；Hook 竞争判定；有界字节估算器（深度/节点预算/循环引用）；失败资源 URL 规范化去重与容量上限；帧率与 `core.maxFPS`/`MAX+60` 不限帧模式分类 |
-| `snapshot.test.mjs` | `schemaVersion: 1` 快照外框全部必选字段与类型；`summary()` 轻量字段；`open(focus)` 参数归一化（`tab` 缺省推导、未知 `tab` 回退） |
-| `sampler.test.mjs` | `idle -> sampling -> completed` 状态转换；15s/30s 定时器自动停止与边界钳位；提前手动停止清理定时器；`longtask` 与帧尖峰报告冻结 |
-| `probes.test.mjs` | `Hooks.on`/`once`/`off(hook, id)`/`off(hook, fn)` 兼容与 `Hooks.call` 返回 `false` 中断保持；`pre-monitor` 回调保留；Socket `onAny`/`onAnyOutgoing` 计数；DOM 捕获资源错误与 `TextureLoader`/`Sound` 失败采集；`libWrapper` 缺席、正常、异常格式三种适配器返回 |
-| `workbench.test.mjs` | `ApplicationV2` 夹具下六标签渲染与切换；`focus` 预填筛选；采样按钮与倒计时刷新；`core.noCanvas` 提示；`event-trace` 跳转按钮按激活状态显隐；`sidebar-layout` 动作注册与缺失回退；`Esc` 与焦点恢复 |
+| `models.test.mjs` | 栈帧归因解析（`/modules/<id>/`、`/systems/<id>/`、未知回退）；并发阶段瀑布计算与异步计数；Hook 竞争判定；有界字节估算器；失败资源 URL 规范化去重与容量上限；`idle` / `ticker` / `rAF` 帧率分类、`TextureLoader` 缓存字段与 `ClientEnvironment` 归一化 |
+| `snapshot.test.mjs` | `schemaVersion: 1` 快照外框（含 `data.environment`）全部必选字段与类型；`summary()` 轻量字段（`idle` 不误报 `warn`，SwiftShader 触发 `warn`）；`open(focus)` 参数归一化 |
+| `sampler.test.mjs` | `idle -> sampling -> completed` 状态转换；15s/30s 定时器自动停止与边界钳位；提前手动停止清理定时器；`longtask`、双路帧采样与 `canvasReady` 跨度计算 |
+| `probes.test.mjs` | `Hooks.on`/`once`/`off(hook, id)`/`off(hook, fn)` 兼容与 `Hooks.call` 返回 `false` 中断保持；`pre-monitor` 回调原地计时与还原；异步 Hook 仅标记不吞异常；Socket `onAny`/`onAnyOutgoing` 计数；DOM 捕获资源错误、`TextureLoader`/`Sound` 失败及 `buffered: true` 资源 404；`libWrapper` 缺席、公开 API、旁路注册观察与冻结不可读回退 |
+| `workbench.test.mjs` | `ApplicationV2` 夹具下六标签渲染与切换；`-- FPS` 空闲提示、环境基线卡片与 SwiftShader 警告；`focus` 预填筛选；采样按钮与倒计时刷新；`core.noCanvas` 提示；`event-trace` 跳转按激活状态显隐；`sidebar-layout` 动作注册与缺失回退；`libWrapper.Ready` 观察渲染；`Esc` 与焦点恢复 |
 
 `npm run check` 验证 `en.json` 与 `cn.json` 键集一致、脚本所用键全覆盖、全部 `.mjs` 文件语法检查以及 `tsc --noEmit` 类型检查。
 
@@ -241,5 +245,5 @@ projects/runtime-monitor/
 
 - 仅支持 Foundry VTT V13（基于 13.351 源码设计），不兼容 V12 及更早版本。
 - 纯本机观测：不提供玩家端向 GM 端的跨端实时状态同步与硬件画像上报；玩家侧排查依赖其本地打开工作台或导出 JSON 快照分享给 GM。
-- 早于 `runtime-monitor` ES 模块顶层代码执行前注册的 Hook 回调归因标记为 `pre-monitor`，无法无侵入补抓历史调用栈；可选 `libWrapper` 包装链读取依赖 `lib-wrapper` 在运行期提供的公开可读结构，实机若未安装或不可读则保持只显示原生 `Hooks` 清单。
+- 早于 `runtime-monitor` ES 模块顶层代码执行前注册的 Hook 回调（主要为核心自身或更早加载的库模块）归因标记为 `pre-monitor`；当 `entry.fn` 可写时可记录其执行耗时，但无法补抓历史注册调用栈。`libWrapper` 包装链在 `globalThis.libWrapper` 对象可写且非回退时记录注册与注销链；若对象被冻结或无可读接口，则保持仅展示原生 `Hooks` 清单并提示使用 `libWrapper` 设置面板。
 - 不扫描世界或合集数据库中的引用路径，不写入世界数据库，不包含任何第三方特效/自动化模组或具体游戏系统的规则逻辑。

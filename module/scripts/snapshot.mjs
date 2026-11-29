@@ -1,5 +1,6 @@
 // @ts-check
 import {MAX_SNAPSHOT_HOOKS, MODULE_ID, MONITOR_TABS, SCHEMA_VERSION} from "./constants.mjs";
+import {buildClientEnvironment} from "./models.mjs";
 
 /** @typedef {import('../../types/api.d.ts').MonitorTab} MonitorTab */
 /** @typedef {import('../../types/api.d.ts').MonitorFocusTarget} MonitorFocusTarget */
@@ -10,6 +11,7 @@ import {MAX_SNAPSHOT_HOOKS, MODULE_ID, MONITOR_TABS, SCHEMA_VERSION} from "./con
 /** @typedef {import('../../types/api.d.ts').WrapperProbeResult} WrapperProbeResult */
 /** @typedef {import('../../types/api.d.ts').FrameStatsSummary} FrameStatsSummary */
 /** @typedef {import('../../types/api.d.ts').CanvasLoadSummary} CanvasLoadSummary */
+/** @typedef {import('../../types/api.d.ts').ClientEnvironmentSummary} ClientEnvironmentSummary */
 /** @typedef {import('../../types/api.d.ts').SocketChannelStat} SocketChannelStat */
 /** @typedef {import('../../types/api.d.ts').FailedAssetRecord} FailedAssetRecord */
 /** @typedef {import('../../types/api.d.ts').SamplerStatus} SamplerStatus */
@@ -44,6 +46,8 @@ export function normalizeFocusTarget(focus) {
  * @typedef {object} SummaryBuildInput
  * @property {number | null} readyMs
  * @property {number | null} lastSceneSwitchMs
+ * @property {number | null} [latencyMs]
+ * @property {boolean} [softwareRenderer]
  * @property {FrameStatsSummary} frames
  * @property {number} activeModules
  * @property {number} hookCount
@@ -64,7 +68,13 @@ export function buildSummary(input) {
   const failedAssets = Math.max(0, Number(input.failedAssets) || 0);
   const errorModuleCount = Math.max(0, Number(input.errorModuleCount) || 0);
   const capStatus = input.frames?.capStatus ?? "no-canvas";
-  const status = failedAssets > 0 || errorModuleCount > 0 || capStatus === "below-cap" ? "warn" : "ok";
+  const softwareRenderer = Boolean(input.softwareRenderer);
+  const status = failedAssets > 0 || errorModuleCount > 0 || capStatus === "below-cap" || softwareRenderer
+    ? "warn"
+    : "ok";
+  const latencyRaw = input.latencyMs;
+  const latencyNum = latencyRaw === null || latencyRaw === undefined ? NaN : Number(latencyRaw);
+  const latencyMs = Number.isFinite(latencyNum) && latencyNum >= 0 ? Math.round(latencyNum) : null;
 
   return {
     status,
@@ -72,6 +82,7 @@ export function buildSummary(input) {
     lastSceneSwitchMs: typeof input.lastSceneSwitchMs === "number" && Number.isFinite(input.lastSceneSwitchMs)
       ? input.lastSceneSwitchMs
       : null,
+    latencyMs,
     fpsAvg: Number(input.frames?.fpsAvg) || 0,
     capFps: Number(input.frames?.capFps) || 0,
     capStatus,
@@ -115,6 +126,7 @@ function cloneData(value) {
  * @property {string} userRole
  * @property {number} [exportedAtMs]
  * @property {RuntimeSummary} summary
+ * @property {Partial<ClientEnvironmentSummary>} [environment]
  * @property {Array<{ id: string; title: string; version: string }>} activeModules
  * @property {{ boot: WaterfallRun | null; scenes: WaterfallRun[] }} waterfall
  * @property {HookGroupSummary[]} hooks
@@ -169,6 +181,7 @@ export function buildSnapshot(input) {
     userRole: String(input.userRole || "PLAYER"),
     data: {
       summary: {...input.summary, sampling: {...input.summary.sampling}},
+      environment: buildClientEnvironment(input.environment ?? {}),
       activeModules,
       waterfall: {
         boot: input.waterfall?.boot ? cloneData(input.waterfall.boot) : null,

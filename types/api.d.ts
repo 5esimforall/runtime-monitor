@@ -10,7 +10,9 @@ export type HookAttributionSource = "stack" | "pre-monitor" | "unknown";
 
 export type SamplerStatus = "idle" | "sampling" | "completed";
 
-export type CapStatus = "no-canvas" | "uncapped" | "capped" | "below-cap";
+export type CapStatus = "no-canvas" | "idle" | "uncapped" | "capped" | "below-cap";
+
+export type FrameSource = "ticker" | "raf" | "none";
 
 export interface WaterfallPhase {
   name:
@@ -32,6 +34,7 @@ export interface WaterfallPhase {
 export interface WaterfallModuleHookStat {
   moduleId: string;
   hookCount: number;
+  asyncCount: number;
   totalMs: number;
   maxMs: number;
 }
@@ -57,6 +60,7 @@ export interface HookEntryRecord {
   moduleId: string | null;
   attributionSource: HookAttributionSource;
   calls: number;
+  asyncCalls: number;
   totalMs: number;
   maxMs: number;
 }
@@ -82,11 +86,15 @@ export interface WrapperProbeResult {
 
 export interface FrameStatsSummary {
   active: boolean;
+  source: FrameSource;
   fpsAvg: number;
   fpsMin: number;
   p95FrameMs: number;
   maxFrameMs: number;
   dropSpikes: number;
+  mainThreadP95Ms: number;
+  mainThreadMaxMs: number;
+  mainThreadSpikes: number;
   capFps: number;
   performanceMode: number;
   capStatus: CapStatus;
@@ -106,6 +114,20 @@ export interface CanvasLoadSummary {
   darknessSources: number;
   visionSources: number;
   approxTextureMemoryBytes: number;
+  cacheTextureMemoryBytes: number | null;
+}
+
+export interface ClientEnvironmentSummary {
+  latencyMs: number | null;
+  gpuRenderer: string | null;
+  maxTextureSize: number | null;
+  webGL2: boolean | null;
+  softwareRenderer: boolean;
+  performanceMode: number;
+  maxFPS: number;
+  noCanvas: boolean;
+  viewport: { width: number; height: number } | null;
+  devicePixelRatio: number | null;
 }
 
 export interface SocketChannelStat {
@@ -136,6 +158,7 @@ export interface RuntimeSummary {
   status: "ok" | "warn";
   readyMs: number | null;
   lastSceneSwitchMs: number | null;
+  latencyMs: number | null;
   fpsAvg: number;
   capFps: number;
   capStatus: CapStatus;
@@ -159,6 +182,7 @@ export interface RuntimeSnapshotEnvelope {
   userRole: string;
   data: {
     summary: RuntimeSummary;
+    environment: ClientEnvironmentSummary;
     activeModules: Array<{ id: string; title: string; version: string }>;
     waterfall: { boot: WaterfallRun | null; scenes: WaterfallRun[] };
     hooks: HookGroupSummary[];

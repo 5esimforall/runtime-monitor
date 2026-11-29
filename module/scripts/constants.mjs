@@ -1,6 +1,7 @@
 // @ts-check
 /** @typedef {import('../../types/api.d.ts').MonitorTab} MonitorTab */
 /** @typedef {import('../../types/api.d.ts').CapStatus} CapStatus */
+/** @typedef {import('../../types/api.d.ts').FrameSource} FrameSource */
 /** @typedef {import('../../types/api.d.ts').SamplerStatus} SamplerStatus */
 /** @typedef {import('../../types/api.d.ts').HookAttributionSource} HookAttributionSource */
 
@@ -58,10 +59,26 @@ export const ASSET_KINDS = Object.freeze([
 /** @type {readonly CapStatus[]} */
 export const CAP_STATUSES = Object.freeze([
   "no-canvas",
+  "idle",
   "uncapped",
   "capped",
   "below-cap"
 ]);
+
+/** @type {readonly FrameSource[]} */
+export const FRAME_SOURCES = Object.freeze([
+  "ticker",
+  "raf",
+  "none"
+]);
+
+/** @type {Readonly<Record<number, string>>} */
+export const PERFORMANCE_MODE_LABELS = Object.freeze({
+  0: "LOW",
+  1: "MED",
+  2: "HIGH",
+  3: "MAX"
+});
 
 /** @type {readonly SamplerStatus[]} */
 export const SAMPLER_STATUSES = Object.freeze([

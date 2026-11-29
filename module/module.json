@@ -3,6 +3,7 @@
   "title": "Runtime Monitor · 运行态监视器",
   "description": "Local runtime diagnostics workbench for Foundry VTT V13: startup and scene waterfall, hook and wrapper observation, FPS and canvas load, socket channel traffic, failed assets, and timed deep sampling.",
   "version": "0.1.0",
+  "library": true,
   "compatibility": {
     "minimum": "13",
     "verified": "13.351",

@@ -5,6 +5,7 @@ import {FailedAssetTracker, SocketTracker} from "../module/scripts/models.mjs";
 import {
   installAssetFailureProbes,
   installHooksProbe,
+  installLibWrapperObserver,
   installSocketProbe,
   readLibWrapperChains
 } from "../module/scripts/probes.mjs";
@@ -63,10 +64,20 @@ function createMockHooks({onceDelegatesToOn = true} = {}) {
   };
 }
 
-test("installHooksProbe preserves pre-monitor hooks, return values, false short-circuit, and off(id|fn) with duplicates", () => {
+test("installHooksProbe wraps pre-monitor hooks in place, preserves return values, false short-circuit, and off(id|fn) with duplicates", () => {
   const MockHooks = createMockHooks({onceDelegatesToOn: true});
-  function earlyListener() { return "early"; }
+  let earlyCalls = 0;
+  function earlyListener() {
+    earlyCalls += 1;
+    clock += 7;
+    return "early";
+  }
+  function earlyBlocker() { return false; }
   const earlyId = MockHooks.on("ready", earlyListener);
+  MockHooks.on("earlyCancel", earlyBlocker);
+  MockHooks.on("earlyCancel", () => { throw new Error("should not run after false"); });
+  MockHooks.on("dupEarly", earlyListener);
+  MockHooks.on("dupEarly", earlyListener);
 
   let measuring = false;
   let clock = 0;
@@ -74,16 +85,44 @@ test("installHooksProbe preserves pre-monitor hooks, return values, false short-
   const probe = installHooksProbe({
     HooksObj: /** @type {any} */ (MockHooks),
     isMeasuring: () => measuring,
-    onHookCall: (rec, dt) => observedCalls.push({rec, dt}),
+    onHookCall: (rec, dt, isAsync) => observedCalls.push({rec, dt, isAsync}),
     now: () => clock
   });
 
-  // Pre-monitor captured cleanly.
+  // Pre-monitor captured cleanly and wrapped in place.
   const initialEntries = probe.getEntries();
-  assert.equal(initialEntries.length, 1);
   assert.equal(initialEntries[0].id, earlyId);
   assert.equal(initialEntries[0].fnName, "earlyListener");
   assert.equal(initialEntries[0].attributionSource, "pre-monitor");
+  assert.notEqual(MockHooks.events.ready[0].fn, earlyListener);
+
+  // Idle mode stays zero-overhead while still executing pre-monitor callbacks.
+  MockHooks.callAll("ready");
+  assert.equal(earlyCalls, 1);
+  assert.equal(observedCalls.length, 0);
+
+  // Pre-monitor false short-circuit preserved.
+  assert.equal(MockHooks.call("earlyCancel"), false);
+
+  // Measuring active records timing on pre-monitor callbacks too.
+  measuring = true;
+  MockHooks.callAll("ready");
+  assert.equal(earlyCalls, 2);
+  assert.equal(observedCalls.length, 1);
+  assert.equal(observedCalls[0].dt, 7);
+  assert.equal(observedCalls[0].rec.calls, 1);
+  assert.equal(observedCalls[0].isAsync, false);
+
+  // Hooks.off(hook, originalEarlyFn) unregisters wrapped duplicate pre-monitor entries one by one.
+  MockHooks.off("dupEarly", earlyListener);
+  MockHooks.callAll("dupEarly");
+  assert.equal(earlyCalls, 3);
+  MockHooks.off("dupEarly", earlyListener);
+  MockHooks.callAll("dupEarly");
+  assert.equal(earlyCalls, 3);
+
+  measuring = false;
+  observedCalls.length = 0;
 
   // Duplicate registrations of same fn on same hook + off(hook, id) and off(hook, fn).
   let calls = 0;
@@ -119,6 +158,40 @@ test("installHooksProbe preserves pre-monitor hooks, return values, false short-
   MockHooks.callAll("timedHook");
   assert.equal(observedCalls.length, 1);
   assert.equal(observedCalls[0].dt, 14);
+
+  // Dispose restores original pre-monitor entry.fn references.
+  probe.dispose();
+  assert.equal(MockHooks.events.ready[0].fn, earlyListener);
+});
+
+test("installHooksProbe flags async callbacks without attaching handlers or swallowing rejections", async () => {
+  const MockHooks = createMockHooks({onceDelegatesToOn: true});
+  let clock = 0;
+  const observed = [];
+  const probe = installHooksProbe({
+    HooksObj: /** @type {any} */ (MockHooks),
+    isMeasuring: () => true,
+    onHookCall: (rec, dt, isAsync) => observed.push({rec, dt, isAsync}),
+    now: () => clock
+  });
+
+  const sharedRejection = Promise.reject(new Error("async boom"));
+  // Attach rejection assertion immediately so Node does not flag unhandledRejection between ticks.
+  const rejectionCheck = assert.rejects(() => sharedRejection, /async boom/);
+
+  MockHooks.on("asyncHook", () => {
+    clock += 3;
+    return sharedRejection;
+  });
+
+  const returned = MockHooks.events.asyncHook[0].fn();
+  assert.equal(returned, sharedRejection);
+  assert.equal(observed.length, 1);
+  assert.equal(observed[0].dt, 3);
+  assert.equal(observed[0].isAsync, true);
+  assert.equal(observed[0].rec.asyncCalls, 1);
+
+  await rejectionCheck;
   probe.dispose();
 });
 
@@ -229,10 +302,11 @@ test("installAssetFailureProbes captures DOM capture errors, TextureLoader/Sound
     }
   }
   let resCallback = null;
+  let observedOpts = null;
   class MockPerfObserver {
     static supportedEntryTypes = ["resource"];
     constructor(cb) { resCallback = cb; }
-    observe() {}
+    observe(opts) { observedOpts = opts; }
     disconnect() {}
   }
 
@@ -277,6 +351,7 @@ test("installAssetFailureProbes captures DOM capture errors, TextureLoader/Sound
   });
 
   const assets = tracker.list();
+  assert.deepEqual(observedOpts, {type: "resource", buffered: true});
   assert.equal(assets.length, 6);
   assert.ok(assets.some(a => a.url === "/modules/my-mod/bad.webp" && a.kind === "texture" && a.sceneName === "Crypt"));
   assert.ok(assets.some(a => a.url === "/modules/my-mod/missing.png" && a.kind === "texture"));
@@ -313,4 +388,43 @@ test("readLibWrapperChains returns absent, ok, and unreadable cleanly", () => {
     modules: new Map([["lib-wrapper", {active: true, api: {getChains: () => { throw new Error("private"); }}}]])
   });
   assert.deepEqual(unreadable, {state: "unreadable", chains: []});
+});
+
+test("installLibWrapperObserver tracks register, unregister, unregister_all, handles frozen objects, and cleans up", () => {
+  let nextRegId = 100;
+  const libWrapper = {
+    is_fallback: false,
+    register() { return nextRegId++; },
+    unregister() {},
+    unregister_all() {}
+  };
+  const modules = new Map([["lib-wrapper", {active: true}]]);
+
+  const observer = installLibWrapperObserver({libWrapper});
+  assert.equal(observer.attached, true);
+
+  const id1 = libWrapper.register("mod-a", "Token.prototype._onClickLeft", () => {}, "WRAPPER");
+  libWrapper.register("mod-b", "Token.prototype._onClickLeft", () => {}, "MIXED");
+  libWrapper.register("mod-a", "Actor.prototype.prepareData", () => {}, "OVERRIDE");
+
+  let result = readLibWrapperChains({modules, libWrapper});
+  assert.equal(result.state, "ok");
+  assert.equal(result.chains.length, 2);
+  const tokenChain = result.chains.find(c => c.target === "Token.prototype._onClickLeft");
+  assert.equal(tokenChain?.contended, true);
+  assert.deepEqual(tokenChain?.wrappers.map(w => `${w.moduleId}:${w.mode}`), ["mod-a:WRAPPER", "mod-b:MIXED"]);
+
+  libWrapper.unregister("mod-a", id1);
+  libWrapper.unregister_all("mod-b");
+  result = readLibWrapperChains({modules, libWrapper});
+  assert.equal(result.chains.length, 1);
+  assert.equal(result.chains[0].target, "Actor.prototype.prepareData");
+
+  observer.dispose();
+  assert.equal(readLibWrapperChains({modules, libWrapper}).state, "unreadable");
+
+  const frozen = Object.freeze({register() {}, is_fallback: false});
+  const frozenObserver = installLibWrapperObserver({libWrapper: frozen});
+  assert.equal(frozenObserver.attached, false);
+  assert.deepEqual(readLibWrapperChains({modules, libWrapper: frozen}), {state: "unreadable", chains: []});
 });

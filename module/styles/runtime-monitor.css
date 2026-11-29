@@ -284,6 +284,12 @@
   font-size: 12px;
 }
 
+.rm-banner--warn {
+  border-color: color-mix(in srgb, var(--rm-warning) 60%, var(--rm-border));
+  background: color-mix(in srgb, var(--rm-warning) 14%, var(--rm-bg-panel));
+  color: var(--rm-warning);
+}
+
 .rm-notice[hidden],
 .rm-search__clear[hidden] {
   display: none;
@@ -349,10 +355,16 @@
   color: var(--rm-warning);
 }
 
-.rm-badge--info {
+.rm-badge--info,
+.rm-badge--async {
   border-color: color-mix(in srgb, var(--rm-info) 60%, var(--rm-border));
   background: color-mix(in srgb, var(--rm-info) 18%, transparent);
   color: var(--rm-info);
+}
+
+.rm-badge--cap-idle {
+  border-color: var(--rm-border);
+  color: var(--rm-subtle);
 }
 
 .rm-badge--cap-capped {
@@ -500,6 +512,19 @@
   font-size: 12px;
 }
 
+.rm-inline-cell {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.rm-hook-entry__badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .rm-hook-entry__order {
   color: var(--rm-subtle);
   font-variant-numeric: tabular-nums;
@@ -536,6 +561,7 @@
 .rm-kpi__value {
   font-size: 15px;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .rm-shell button:focus-visible,

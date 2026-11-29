@@ -17,8 +17,8 @@
 
 ## 关键约束
 
-- **零写入与零强依赖**：`module/module.json` 不声明 `relationships.requires`；对 `lib-wrapper`、`sidebar-layout`、`event-trace` 等周边模组仅做运行时只读探测与条件跳转。不写入世界数据库或修改游戏配置。
-- **零闲置损耗**：`Hooks` 包装器在非 `boot` 与非 `sampling` 阶段只执行单布尔判断后直接透传；工作台关闭且未深度采样时立即停止 `rAF` 与定时刷新；画布树遍历仅按需执行。
+- **零写入与零强依赖**：`module/module.json` 声明 `"library": true` 以提前加载，不声明 `relationships.requires`；对 `lib-wrapper`、`sidebar-layout`、`event-trace` 等周边模组仅做运行时只读探测、注册旁路观察与条件跳转。不写入世界数据库或修改游戏配置。
+- **零闲置损耗**：`Hooks` 包装器在非活跃瀑布与非 `sampling` 阶段只执行单布尔判断后直接透传；工作台关闭且未深度采样时立即停止 `rAF`、`canvas.app.ticker` 监听与定时刷新；画布树遍历仅按需执行。
 - **Hooks 与跨观测器兼容**：`parseHookAttribution` 必须同时跳过 `/modules/runtime-monitor/scripts/probes.mjs` 与 `/modules/event-trace/scripts/attribution.mjs`，但保留本模组 `scripts/main.mjs` 的自身归因；`Hooks.on`/`once`/`off(hook, id | originalFn)`/`call` 需保持精确返回值、`=== false` 短路语义与一函数多监听注销一致性。
 - **UI 与本地化**：`RuntimeMonitorApp` 直接在 `_renderHTML`/`_replaceHTML` 中通过 DOM API 构建界面，不使用 Handlebars，内部交互使用 `data-rm-*` 私有属性。界面新增文案同步维护 `en.json` 与 `cn.json`（前缀 `RUNTIMEMONITOR.`）。
 

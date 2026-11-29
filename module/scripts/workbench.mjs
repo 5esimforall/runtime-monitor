@@ -3,6 +3,7 @@ import {
   ASSET_KINDS,
   MODULE_ID,
   MONITOR_TABS,
+  PERFORMANCE_MODE_LABELS,
   UI_REFRESH_MS
 } from "./constants.mjs";
 import {normalizeFocusTarget} from "./snapshot.mjs";
@@ -752,10 +753,20 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
       const statusLabel = summary.status === "warn"
         ? l("RUNTIMEMONITOR.Status.Warn")
         : l("RUNTIMEMONITOR.Status.Ok");
-      const fpsPart = summary.capStatus === "no-canvas"
-        ? l("RUNTIMEMONITOR.CapStatus.no-canvas")
-        : `${summary.fpsAvg} FPS`;
-      text.textContent = `${statusLabel} · ${fpsPart} · ${t("RUNTIMEMONITOR.Status.BootReady", {ms: fmtMs(summary.readyMs)})}`;
+      let fpsPart;
+      if (summary.capStatus === "no-canvas") {
+        fpsPart = l("RUNTIMEMONITOR.CapStatus.no-canvas");
+      } else if (summary.capStatus === "idle") {
+        fpsPart = "-- FPS";
+      } else {
+        fpsPart = `${summary.fpsAvg} FPS`;
+      }
+      const parts = [statusLabel, fpsPart];
+      if (summary.latencyMs !== null) {
+        parts.push(`${summary.latencyMs}ms`);
+      }
+      parts.push(t("RUNTIMEMONITOR.Status.BootReady", {ms: fmtMs(summary.readyMs)}));
+      text.textContent = parts.join(" · ");
     }
 
     const search = /** @type {HTMLInputElement} */ (els.search);
@@ -944,7 +955,10 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
       ? scenes.find(s => s.id === this.#state.selectedSceneId)
       : null) ?? boot;
     const modSection = el("section", "rm-card");
-    modSection.append(el("h3", "rm-card__title", l("RUNTIMEMONITOR.Startup.ModuleHooksTitle")));
+    modSection.append(
+      el("h3", "rm-card__title", l("RUNTIMEMONITOR.Startup.ModuleHooksTitle")),
+      el("p", "rm-muted", l("RUNTIMEMONITOR.Hooks.SyncTimingNote"))
+    );
     const moduleHooks = (activeRun?.moduleHooks ?? []).filter(item => {
       if (this.#state.moduleId && item.moduleId !== this.#state.moduleId) return false;
       if (q && !item.moduleId.toLowerCase().includes(q)) return false;
@@ -969,7 +983,7 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
       const hasEventTrace = this.#controller.hasPeerOpener("event-trace");
       for (const stat of moduleHooks) {
         const tr = el("tr");
-        const modCell = el("td");
+        const modCell = el("td", "rm-inline-cell");
         const modBtn = rmButton({
           action: "focus-module",
           label: stat.moduleId,
@@ -978,6 +992,9 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
         });
         modBtn.dataset.rmModule = stat.moduleId;
         modCell.append(modBtn);
+        if (stat.asyncCount > 0) {
+          modCell.append(el("span", "rm-badge rm-badge--async", `${l("RUNTIMEMONITOR.Hooks.AsyncBadge")} ×${stat.asyncCount}`));
+        }
 
         const actCell = el("td");
         if (hasEventTrace) {
@@ -1127,11 +1144,19 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
             })()
             : el("span", "rm-muted", l(`RUNTIMEMONITOR.Attribution.${entry.attributionSource}`));
 
+          const entryBadges = el("span", "rm-hook-entry__badges");
+          if (entry.once) {
+            entryBadges.append(el("span", "rm-badge", l("RUNTIMEMONITOR.Hooks.OnceBadge")));
+          }
+          if (entry.asyncCalls > 0) {
+            entryBadges.append(el("span", "rm-badge rm-badge--async", l("RUNTIMEMONITOR.Hooks.AsyncBadge")));
+          }
+
           row.append(
             el("span", "rm-hook-entry__order", `#${entry.order}`),
             modPart,
             el("span", "rm-hook-entry__fn", entry.fnName),
-            entry.once ? el("span", "rm-badge", l("RUNTIMEMONITOR.Hooks.OnceBadge")) : el("span"),
+            entryBadges,
             el("span", `rm-badge rm-badge--${entry.attributionSource}`, l(`RUNTIMEMONITOR.Attribution.${entry.attributionSource}`)),
             el("span", "rm-num", `${entry.calls}×`),
             el("span", "rm-num", fmtMs(entry.totalMs))
@@ -1215,6 +1240,7 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
   #buildCanvasPanel(panel) {
     const frames = this.#controller.getFrameSummary();
     const load = this.#controller.getLastCanvasLoad();
+    const clientEnv = this.#controller.getClientEnvironment();
 
     const controls = el("div", "rm-subbar");
     controls.append(
@@ -1240,14 +1266,22 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
     fpsCard.append(el("h3", "rm-card__title", l("RUNTIMEMONITOR.Canvas.FpsTitle")));
     const kpis = el("div", "rm-kpis");
     const capText = frames.capFps === 0 ? l("RUNTIMEMONITOR.Canvas.UncappedValue") : `${frames.capFps} FPS`;
+    const isIdle = frames.capStatus === "idle";
     kpis.append(
-      this.#kpi(l("RUNTIMEMONITOR.Canvas.FpsAvg"), `${frames.fpsAvg}`),
-      this.#kpi(l("RUNTIMEMONITOR.Canvas.FpsMin"), `${frames.fpsMin}`),
-      this.#kpi(l("RUNTIMEMONITOR.Canvas.P95Frame"), fmtMs(frames.p95FrameMs)),
-      this.#kpi(l("RUNTIMEMONITOR.Canvas.MaxFrame"), fmtMs(frames.maxFrameMs)),
-      this.#kpi(l("RUNTIMEMONITOR.Canvas.DropSpikes"), `${frames.dropSpikes}`),
+      this.#kpi(l("RUNTIMEMONITOR.Canvas.FrameSource"), l(`RUNTIMEMONITOR.FrameSource.${frames.source}`)),
+      this.#kpi(l("RUNTIMEMONITOR.Canvas.FpsAvg"), isIdle ? "—" : `${frames.fpsAvg}`),
+      this.#kpi(l("RUNTIMEMONITOR.Canvas.FpsMin"), isIdle ? "—" : `${frames.fpsMin}`),
+      this.#kpi(l("RUNTIMEMONITOR.Canvas.P95Frame"), isIdle ? "—" : fmtMs(frames.p95FrameMs)),
+      this.#kpi(l("RUNTIMEMONITOR.Canvas.MaxFrame"), isIdle ? "—" : fmtMs(frames.maxFrameMs)),
+      this.#kpi(l("RUNTIMEMONITOR.Canvas.DropSpikes"), isIdle ? "—" : `${frames.dropSpikes}`),
       this.#kpi(l("RUNTIMEMONITOR.Canvas.ConfiguredCap"), capText)
     );
+    if (frames.source === "ticker" || frames.mainThreadMaxMs > 0) {
+      kpis.append(
+        this.#kpi(l("RUNTIMEMONITOR.Canvas.MainThreadP95"), fmtMs(frames.mainThreadP95Ms)),
+        this.#kpi(l("RUNTIMEMONITOR.Canvas.MainThreadMax"), fmtMs(frames.mainThreadMaxMs))
+      );
+    }
     fpsCard.append(kpis);
     panel.append(fpsCard);
 
@@ -1271,7 +1305,11 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
         this.#kpi(l("RUNTIMEMONITOR.Canvas.LightSources"), load.lightSources),
         this.#kpi(l("RUNTIMEMONITOR.Canvas.DarknessSources"), load.darknessSources),
         this.#kpi(l("RUNTIMEMONITOR.Canvas.VisionSources"), load.visionSources),
-        this.#kpi(l("RUNTIMEMONITOR.Canvas.TextureMem"), fmtBytes(load.approxTextureMemoryBytes))
+        this.#kpi(l("RUNTIMEMONITOR.Canvas.TextureMem"), fmtBytes(load.approxTextureMemoryBytes)),
+        this.#kpi(
+          l("RUNTIMEMONITOR.Canvas.CacheTextureMem"),
+          load.cacheTextureMemoryBytes !== null ? fmtBytes(load.cacheTextureMemoryBytes) : "—"
+        )
       );
       loadCard.append(loadKpis);
 
@@ -1285,6 +1323,35 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
       }
     }
     panel.append(loadCard);
+
+    const envCard = el("section", "rm-card");
+    envCard.append(el("h3", "rm-card__title", l("RUNTIMEMONITOR.Env.Title")));
+    if (clientEnv.softwareRenderer) {
+      const warnBanner = el("div", "rm-banner rm-banner--warn");
+      warnBanner.dataset.rmRole = "software-renderer-warn";
+      warnBanner.append(
+        icon("fa-solid fa-triangle-exclamation"),
+        el("span", "", l("RUNTIMEMONITOR.Env.SoftwareRendererWarn"))
+      );
+      envCard.append(warnBanner);
+    }
+    const envKpis = el("div", "rm-kpis");
+    const perfLabel = PERFORMANCE_MODE_LABELS[clientEnv.performanceMode] ?? String(clientEnv.performanceMode);
+    const webglLabel = clientEnv.webGL2 === null
+      ? "—"
+      : l(clientEnv.webGL2 ? "RUNTIMEMONITOR.Env.Yes" : "RUNTIMEMONITOR.Env.No");
+    envKpis.append(
+      this.#kpi(l("RUNTIMEMONITOR.Env.Latency"), clientEnv.latencyMs !== null ? `${clientEnv.latencyMs} ms` : "—"),
+      this.#kpi(l("RUNTIMEMONITOR.Env.Gpu"), clientEnv.gpuRenderer || "—"),
+      this.#kpi(
+        l("RUNTIMEMONITOR.Env.MaxTextureSize"),
+        clientEnv.maxTextureSize !== null ? `${clientEnv.maxTextureSize} px` : "—"
+      ),
+      this.#kpi(l("RUNTIMEMONITOR.Env.WebGL2"), webglLabel),
+      this.#kpi(l("RUNTIMEMONITOR.Env.PerformanceMode"), perfLabel)
+    );
+    envCard.append(envKpis);
+    panel.append(envCard);
   }
 
   /**
@@ -1467,7 +1534,10 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
     panel.append(overviewCard);
 
     const hooksCard = el("section", "rm-card");
-    hooksCard.append(el("h3", "rm-card__title", l("RUNTIMEMONITOR.Sampler.HooksHotspots")));
+    hooksCard.append(
+      el("h3", "rm-card__title", l("RUNTIMEMONITOR.Sampler.HooksHotspots")),
+      el("p", "rm-muted", l("RUNTIMEMONITOR.Hooks.SyncTimingNote"))
+    );
     const hookHotspots = Array.isArray(report.hooks) ? report.hooks : [];
     if (!hookHotspots.length) {
       hooksCard.append(el("p", "rm-empty", l("RUNTIMEMONITOR.Sampler.NoHotspots")));
@@ -1486,8 +1556,13 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
       const tbody = el("tbody");
       for (const item of hookHotspots) {
         const tr = el("tr");
+        const hookCell = el("td", "rm-inline-cell");
+        hookCell.append(el("span", "", item.hookName));
+        if (item.asyncCalls > 0) {
+          hookCell.append(el("span", "rm-badge rm-badge--async", `${l("RUNTIMEMONITOR.Hooks.AsyncBadge")} ×${item.asyncCalls}`));
+        }
         tr.append(
-          el("td", "", item.hookName),
+          hookCell,
           el("td", "", item.moduleId || "—"),
           el("td", "is-num", item.calls),
           el("td", "is-num", fmtMs(item.totalMs)),

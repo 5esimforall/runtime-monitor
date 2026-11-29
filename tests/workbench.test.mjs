@@ -61,10 +61,23 @@ let noCanvasFlag = false;
 let peerOpenCalls = [];
 let eventTraceActive = true;
 let sidebarActions = [];
+let gpuRendererName = "ANGLE (Apple M3)";
+let approxCacheBytes = 2048 * 1024;
+let avgLatencyMs = 42;
+
+class MockTextureLoader {
+  static get approximateTotalMemoryUsage() {
+    return approxCacheBytes;
+  }
+  async loadTexture() { return {}; }
+}
 
 globalThis.foundry = /** @type {any} */ ({
-  applications: {api: {ApplicationV2: MockApplicationV2}},
-  canvas: {TextureLoader: class { async loadTexture() { return {}; } }},
+  applications: {
+    api: {ApplicationV2: MockApplicationV2},
+    sidebar: {apps: {SupportDetails: {getWebGLRendererInfo: () => gpuRendererName}}}
+  },
+  canvas: {TextureLoader: MockTextureLoader},
   audio: {Sound: class { async load() { return this; } }},
   utils: {
     saveDataToFile(data, type, filename) {
@@ -87,10 +100,19 @@ globalThis.CONST = /** @type {any} */ ({
 globalThis.canvas = /** @type {any} */ ({
   initialized: true,
   ready: true,
+  supported: {webGL2: true},
   scene: {id: "sc-1", name: "Keep"},
   layers: [{options: {name: "tokens"}, placeables: [{}, {}]}],
   effects: {lightSources: new Set([1]), darknessSources: new Set(), visionSources: new Set([1])},
-  stage: {children: [{children: []}]}
+  stage: {children: [{children: []}]},
+  app: {
+    renderer: {
+      gl: {
+        MAX_TEXTURE_SIZE: 0x0D33,
+        getParameter: param => (param === 0x0D33 ? 16384 : gpuRendererName)
+      }
+    }
+  }
 });
 
 globalThis.game = /** @type {any} */ ({
@@ -98,6 +120,7 @@ globalThis.game = /** @type {any} */ ({
   system: {id: "dnd5e"},
   world: {id: "w-1"},
   user: {id: "u1", name: "PlayerOne", role: 1, isGM: false},
+  time: {get averageLatency() { return avgLatencyMs; }},
   modules: new Map(),
   settings: {
     registered: [],
@@ -133,12 +156,15 @@ const {RuntimeController} = await import("../module/scripts/controller.mjs");
 const {RuntimeMonitorApp} = await import("../module/scripts/workbench.mjs");
 const {bootstrapRuntimeMonitor} = await import("../module/scripts/main.mjs");
 
-function resetEnv({withEventTrace = true, withSidebarLayout = true, noCanvas = false} = {}) {
+function resetEnv({withEventTrace = true, withSidebarLayout = true, noCanvas = false, gpu = "ANGLE (Apple M3)"} = {}) {
   savedFiles.length = 0;
   notifications.length = 0;
   peerOpenCalls = [];
   sidebarActions = [];
   noCanvasFlag = noCanvas;
+  gpuRendererName = gpu;
+  avgLatencyMs = 42;
+  approxCacheBytes = 2048 * 1024;
   eventTraceActive = withEventTrace;
   document.body.replaceChildren();
 
@@ -223,6 +249,11 @@ test("workbench renders all six tabs, handles focus targeting, sampling countdow
   const app = await runtime.api.open({moduleId: "chatty"});
   assert.ok(app.element);
 
+  // Top bar displays `-- FPS` when awaiting samples and shows latency.
+  const healthText = app.element.querySelector('[data-rm-role="health"]')?.textContent ?? "";
+  assert.match(healthText, /-- FPS/);
+  assert.match(healthText, /42ms/);
+
   // Should default to hooks tab with module chip when moduleId passed without tab.
   const hooksTab = app.element.querySelector('[data-rm-tab="hooks"]');
   assert.equal(hooksTab.getAttribute("aria-selected"), "true");
@@ -240,11 +271,22 @@ test("workbench renders all six tabs, handles focus targeting, sampling countdow
     assert.ok(app.element.querySelector(`[data-rm-panel="${tabName}"]`));
   }
 
+  // Canvas tab shows Frame Source, GPU Texture Cache, and Client Environment Baseline.
+  app.element.querySelector('[data-rm-tab="canvas"]').click();
+  const canvasText = app.element.querySelector('[data-rm-panel="canvas"]')?.textContent ?? "";
+  assert.match(canvasText, /Frame Source/);
+  assert.match(canvasText, /GPU Texture Cache/);
+  assert.match(canvasText, /2\.00 MB/);
+  assert.match(canvasText, /Client Environment Baseline/);
+  assert.match(canvasText, /ANGLE \(Apple M3\)/);
+  assert.equal(app.element.querySelector('[data-rm-role="software-renderer-warn"]'), null);
+
   // Start 15s sampling -> countdown renders; stop -> report renders in sampler tab.
   app.element.querySelector('[data-rm-action="start-sample-15"]').click();
   assert.ok(app.element.querySelector('[data-rm-role="sample-countdown"]'));
   app.element.querySelector('[data-rm-action="stop-sample"]').click();
   assert.equal(app.element.querySelector('[data-rm-role="sample-countdown"]'), null);
+  app.element.querySelector('[data-rm-tab="sampler"]').click();
   assert.match(app.element.querySelector('[data-rm-panel="sampler"]').textContent, /Latest Deep Sampling Report/);
 
   // Export snapshot JSON.
@@ -279,18 +321,19 @@ test("workbench renders all six tabs, handles focus targeting, sampling countdow
   runtime.dispose();
 });
 
-test("workbench hides event-trace jump when inactive, shows core.noCanvas notice, restores focus, and handles Esc", async () => {
-  resetEnv({withEventTrace: false, noCanvas: true});
+test("workbench hides event-trace jump when inactive, shows core.noCanvas notice and SwiftShader warning, restores focus, and handles Esc", async () => {
+  resetEnv({withEventTrace: false, noCanvas: true, gpu: "Google SwiftShader"});
   const controller = new RuntimeController();
   const app = await RuntimeMonitorApp.open({tab: "canvas", moduleId: "mod-x"}, controller);
 
   // event-trace inactive -> jump button hidden.
   assert.equal(app.element.querySelector('[data-rm-action="open-event-trace"]'), null);
 
-  // core.noCanvas banner visible on canvas tab.
+  // core.noCanvas banner and software renderer warning visible on canvas tab.
   const noCanvasBanner = app.element.querySelector('[data-rm-role="no-canvas-banner"]');
   assert.ok(noCanvasBanner);
   assert.match(noCanvasBanner.textContent, /noCanvas/);
+  assert.ok(app.element.querySelector('[data-rm-role="software-renderer-warn"]'));
 
   // Esc clears non-empty search input without propagating; second Esc propagates.
   const search = app.element.querySelector('[data-rm-role="search"]');
@@ -352,13 +395,36 @@ test("main.mjs registers client setting, non-restricted menu/keybinding, ready A
   await RuntimeMonitorApp.activeInstance.close();
   runtime.dispose();
 
-  // Also test fallback when sidebar-layout is absent.
+  // Also test fallback when sidebar-layout is absent and libWrapper observer attaches on libWrapper.Ready.
   resetEnv({withEventTrace: false, withSidebarLayout: false});
   const MockHooks2 = createMockHooks();
-  const runtime2 = bootstrapRuntimeMonitor({HooksObj: /** @type {any} */ (MockHooks2), win: window});
-  MockHooks2.callAll("init");
-  MockHooks2.callAll("ready");
-  assert.equal(sidebarActions.length, 0);
-  assert.equal(typeof game.modules.get("runtime-monitor")?.api?.open, "function");
-  runtime2.dispose();
+  let lwSeq = 1;
+  const mockLibWrapper = {
+    is_fallback: false,
+    register() { return lwSeq++; },
+    unregister() {},
+    unregister_all() {}
+  };
+  game.modules.set("lib-wrapper", {id: "lib-wrapper", active: true});
+  const prevGlobalLw = /** @type {any} */ (globalThis).libWrapper;
+  /** @type {any} */ (globalThis).libWrapper = mockLibWrapper;
+  try {
+    const runtime2 = bootstrapRuntimeMonitor({HooksObj: /** @type {any} */ (MockHooks2), win: window});
+    MockHooks2.callAll("libWrapper.Ready");
+    MockHooks2.callAll("init");
+    mockLibWrapper.register("demo-mod", "Token.prototype._onClickLeft", () => {}, "WRAPPER");
+    MockHooks2.callAll("ready");
+    assert.equal(sidebarActions.length, 0);
+    assert.equal(typeof game.modules.get("runtime-monitor")?.api?.open, "function");
+
+    const app2 = await runtime2.api.open({tab: "hooks"});
+    const hooksText = app2.element.querySelector('[data-rm-panel="hooks"]')?.textContent ?? "";
+    assert.match(hooksText, /Token\.prototype\._onClickLeft/);
+    assert.match(hooksText, /demo-mod/);
+    await app2.close();
+    runtime2.dispose();
+  } finally {
+    if (prevGlobalLw === undefined) delete (/** @type {any} */ (globalThis)).libWrapper;
+    else (/** @type {any} */ (globalThis)).libWrapper = prevGlobalLw;
+  }
 });

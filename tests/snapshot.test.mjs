@@ -15,17 +15,23 @@ test("normalizeFocusTarget derives hooks tab for moduleId/hookName and falls bac
   );
 });
 
-test("buildSummary produces lightweight status and flags warn on errors, failed assets, or below-cap frames", () => {
+test("buildSummary produces lightweight status and flags warn on errors, failed assets, below-cap frames, or software renderer, while idle stays ok", () => {
   const ok = buildSummary({
     readyMs: 420,
     lastSceneSwitchMs: 110,
+    latencyMs: 25,
+    softwareRenderer: false,
     frames: {
       active: true,
+      source: "ticker",
       fpsAvg: 60,
       fpsMin: 58,
       p95FrameMs: 17,
       maxFrameMs: 18,
       dropSpikes: 0,
+      mainThreadP95Ms: 17,
+      mainThreadMaxMs: 18,
+      mainThreadSpikes: 0,
       capFps: 60,
       performanceMode: 2,
       capStatus: "capped"
@@ -40,7 +46,14 @@ test("buildSummary produces lightweight status and flags warn on errors, failed 
   });
   assert.equal(ok.status, "ok");
   assert.equal(ok.readyMs, 420);
+  assert.equal(ok.latencyMs, 25);
   assert.equal(ok.contendedHooks, 5);
+
+  const idleOk = buildSummary({
+    ...ok,
+    frames: {...ok.frames, active: false, source: "none", fpsAvg: 0, capStatus: "idle"}
+  });
+  assert.equal(idleOk.status, "ok");
 
   const warnAssets = buildSummary({...ok, failedAssets: 1});
   assert.equal(warnAssets.status, "warn");
@@ -50,6 +63,9 @@ test("buildSummary produces lightweight status and flags warn on errors, failed 
 
   const warnFps = buildSummary({...ok, frames: {...ok.frames, capStatus: "below-cap"}});
   assert.equal(warnFps.status, "warn");
+
+  const warnSoftware = buildSummary({...ok, softwareRenderer: true});
+  assert.equal(warnSoftware.status, "warn");
 });
 
 test("buildSnapshot generates valid schemaVersion: 1 envelope with all required fields and caps hooks", () => {
@@ -69,6 +85,7 @@ test("buildSnapshot generates valid schemaVersion: 1 envelope with all required 
       moduleId: "mod-a",
       attributionSource: /** @type {const} */ ("stack"),
       calls: 1,
+      asyncCalls: 0,
       totalMs: idx,
       maxMs: idx
     }]
@@ -77,16 +94,21 @@ test("buildSnapshot generates valid schemaVersion: 1 envelope with all required 
   const summary = buildSummary({
     readyMs: 300,
     lastSceneSwitchMs: null,
+    latencyMs: 18,
     frames: {
       active: false,
+      source: "none",
       fpsAvg: 0,
       fpsMin: 0,
       p95FrameMs: 0,
       maxFrameMs: 0,
       dropSpikes: 0,
+      mainThreadP95Ms: 0,
+      mainThreadMaxMs: 0,
+      mainThreadSpikes: 0,
       capFps: 60,
       performanceMode: 2,
-      capStatus: "below-cap"
+      capStatus: "idle"
     },
     activeModules: 1,
     hookCount: 250,
@@ -105,11 +127,38 @@ test("buildSnapshot generates valid schemaVersion: 1 envelope with all required 
     userRole: "GAMEMASTER",
     exportedAtMs: Date.UTC(2026, 10, 27, 12, 0, 0),
     summary,
+    environment: {
+      latencyMs: 18,
+      gpuRenderer: "Apple M3",
+      maxTextureSize: 16384,
+      webGL2: true,
+      softwareRenderer: false,
+      performanceMode: 2,
+      maxFPS: 60,
+      noCanvas: false
+    },
     activeModules: [{id: "b-mod", title: "B", version: "1.0.0"}, {id: "a-mod", title: "A", version: "2.0.0"}],
     waterfall: {boot: null, scenes: []},
     hooks: manyHooks,
     wrappers: {state: "absent", chains: []},
-    canvas: {frames: {active: false, fpsAvg: 0, fpsMin: 0, p95FrameMs: 0, maxFrameMs: 0, dropSpikes: 0, capFps: 60, performanceMode: 2, capStatus: "no-canvas"}, load: null},
+    canvas: {
+      frames: {
+        active: false,
+        source: "none",
+        fpsAvg: 0,
+        fpsMin: 0,
+        p95FrameMs: 0,
+        maxFrameMs: 0,
+        dropSpikes: 0,
+        mainThreadP95Ms: 0,
+        mainThreadMaxMs: 0,
+        mainThreadSpikes: 0,
+        capFps: 60,
+        performanceMode: 2,
+        capStatus: "no-canvas"
+      },
+      load: null
+    },
     socketChannels: [],
     failedAssets: [],
     lastSampling: null,
@@ -124,13 +173,17 @@ test("buildSnapshot generates valid schemaVersion: 1 envelope with all required 
   assert.equal(env.systemId, "dnd5e");
   assert.equal(env.worldId, "test-world");
   assert.equal(env.userRole, "GAMEMASTER");
+  assert.equal(env.data.summary.status, "ok");
+  assert.equal(env.data.summary.latencyMs, 18);
+  assert.equal(env.data.environment.gpuRenderer, "Apple M3");
   assert.equal(env.data.hooks.length, 200);
   assert.deepEqual(env.data.activeModules.map(m => m.id), ["a-mod", "b-mod"]);
   assert.deepEqual(env.data.moduleErrors, {"bad-mod": 3});
 });
 
-test("RuntimeController summary() avoids canvas stage traversal while snapshot() scans on demand", () => {
+test("RuntimeController summary() avoids canvas stage traversal while snapshot() scans on demand and stays ok when idle", () => {
   let stageAccessed = 0;
+  let gpuName = "Apple M3";
   const controller = new RuntimeController({
     env: {
       getModuleVersion: () => "0.1.0",
@@ -142,6 +195,7 @@ test("RuntimeController summary() avoids canvas stage traversal while snapshot()
         maxFPS: 60,
         performanceMode: 2,
         scene: {id: "sc1", name: "Town"},
+        textureCacheMemoryBytes: 512000,
         canvas: /** @type {any} */ ({
           initialized: true,
           ready: true,
@@ -151,6 +205,12 @@ test("RuntimeController summary() avoids canvas stage traversal while snapshot()
             return {children: []};
           }
         })
+      }),
+      getClientEnvironment: () => ({
+        latencyMs: 32,
+        gpuRenderer: gpuName,
+        maxTextureSize: 16384,
+        webGL2: true
       }),
       getLibWrapperEnv: () => ({modules: new Map()}),
       getPeerModule: () => undefined,
@@ -164,13 +224,21 @@ test("RuntimeController summary() avoids canvas stage traversal while snapshot()
   });
 
   const sum = controller.summary();
+  assert.equal(sum.status, "ok");
+  assert.equal(sum.capStatus, "idle");
+  assert.equal(sum.latencyMs, 32);
   assert.equal(sum.activeModules, 1);
   assert.equal(stageAccessed, 0);
+
+  gpuName = "Google SwiftShader";
+  assert.equal(controller.summary().status, "warn");
 
   const snap = controller.snapshot();
   assert.equal(stageAccessed, 1);
   assert.equal(snap.schemaVersion, 1);
   assert.equal(snap.data.canvas.load?.available, true);
   assert.equal(snap.data.canvas.load?.displayObjects, 1);
+  assert.equal(snap.data.canvas.load?.cacheTextureMemoryBytes, 512000);
+  assert.equal(snap.data.environment.softwareRenderer, true);
   controller.dispose();
 });

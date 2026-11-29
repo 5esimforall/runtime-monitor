@@ -26,6 +26,21 @@ function fnDisplayName(fn) {
 }
 
 /**
+ * Synchronously detect whether a value is a Thenable/Promise without attaching
+ * `.then()` handlers that could suppress or duplicate unhandled rejections.
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isThenable(value) {
+  if (!value || (typeof value !== "object" && typeof value !== "function")) return false;
+  try {
+    return typeof (/** @type {{ then?: unknown }} */ (value)).then === "function";
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Default monotonic clock.
  * @returns {number}
  */
@@ -47,13 +62,13 @@ function defaultNow() {
 
 /**
  * Wrap Foundry's `Hooks.on`, `Hooks.once`, `Hooks.off`, `Hooks.call`, and `Hooks.callAll`
- * to attribute registrations at registration time, preserve exact native return values
- * and `false` interception semantics, support `off(hook, id | originalFn)` across multiple
- * duplicate registrations, and gate runtime timing behind a single zero-idle boolean check.
+ * to attribute registrations at registration time, wrap pre-monitor entries in place when writable,
+ * preserve exact native return values and `false` interception semantics, support `off(hook, id | originalFn)`
+ * across multiple duplicate registrations, and gate runtime timing behind a single zero-idle boolean check.
  * @param {object} [options]
  * @param {typeof Hooks} [options.HooksObj]
  * @param {() => boolean} [options.isMeasuring]
- * @param {(entry: HookEntryRecord, durationMs: number) => void} [options.onHookCall]
+ * @param {(entry: HookEntryRecord, durationMs: number, isAsync: boolean) => void} [options.onHookCall]
  * @param {(hookName: string, durationMs: number) => void} [options.onHookGroupCall]
  * @param {() => number} [options.now]
  * @returns {HooksProbeHandle}
@@ -91,34 +106,6 @@ export function installHooksProbe(options = {}) {
   /** @type {Map<string, { totalMs: number; maxMs: number; calls: number }>} */
   const groupCallTotals = new Map();
 
-  /** @type {Array<{ record: HookEntryRecord; rawFn: unknown }>} */
-  const preMonitorEntries = [];
-  const hasInitialEvents = Boolean(HooksObj.events && typeof HooksObj.events === "object");
-
-  if (hasInitialEvents && HooksObj.events) {
-    for (const [hookName, list] of Object.entries(HooksObj.events)) {
-      if (!Array.isArray(list)) continue;
-      for (const item of list) {
-        if (!item || typeof item !== "object") continue;
-        const id = typeof item.id === "number" ? item.id : syntheticId--;
-        /** @type {HookEntryRecord} */
-        const record = {
-          hookName,
-          id,
-          fnName: fnDisplayName(item.fn),
-          once: Boolean(item.once),
-          order: nextOrder++,
-          moduleId: null,
-          attributionSource: "pre-monitor",
-          calls: 0,
-          totalMs: 0,
-          maxMs: 0
-        };
-        preMonitorEntries.push({record, rawFn: item.fn});
-      }
-    }
-  }
-
   /** @type {Map<number, { record: HookEntryRecord; originalFn: Function | null; wrapper: Function | null; cancel?: () => void }>} */
   const activeById = new Map();
 
@@ -130,6 +117,98 @@ export function installHooksProbe(options = {}) {
 
   /** @type {WeakMap<Function, HookEntryRecord>} */
   const recordByOriginalFn = new WeakMap();
+
+  /**
+   * @param {HookEntryRecord} record
+   * @param {number} durationMs
+   * @param {boolean} [isAsync]
+   */
+  function recordEntryTiming(record, durationMs, isAsync = false) {
+    const dt = Math.max(0, roundMs(durationMs));
+    record.calls += 1;
+    if (isAsync) record.asyncCalls += 1;
+    record.totalMs = roundMs(record.totalMs + dt);
+    if (dt > record.maxMs) record.maxMs = dt;
+
+    if (onHookCall && !notifying) {
+      notifying = true;
+      try {
+        onHookCall(record, dt, isAsync);
+      } finally {
+        notifying = false;
+      }
+    }
+  }
+
+  /** @type {Array<{ record: HookEntryRecord; rawFn: unknown; wrappedFn: unknown; entry: Record<string, unknown> }>} */
+  const preMonitorEntries = [];
+  const hasInitialEvents = Boolean(HooksObj.events && typeof HooksObj.events === "object");
+
+  if (hasInitialEvents && HooksObj.events) {
+    for (const [hookName, list] of Object.entries(HooksObj.events)) {
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        if (!item || typeof item !== "object") continue;
+        const id = typeof item.id === "number" ? item.id : syntheticId--;
+        const rawFn = item.fn;
+        /** @type {HookEntryRecord} */
+        const record = {
+          hookName,
+          id,
+          fnName: fnDisplayName(rawFn),
+          once: Boolean(item.once),
+          order: nextOrder++,
+          moduleId: null,
+          attributionSource: "pre-monitor",
+          calls: 0,
+          asyncCalls: 0,
+          totalMs: 0,
+          maxMs: 0
+        };
+
+        /** @type {unknown} */
+        let wrappedFn = rawFn;
+        const entryObj = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (item));
+        if (typeof rawFn === "function" && Object.isExtensible(entryObj)) {
+          const desc = Object.getOwnPropertyDescriptor(entryObj, "fn");
+          if (desc?.writable) {
+            /**
+             * @this {unknown}
+             * @param {...unknown} args
+             * @returns {unknown}
+             */
+            const candidate = function wrappedPreHook(...args) {
+              if (!isMeasuring()) return rawFn.apply(this, args);
+              const t0 = now();
+              let result;
+              try {
+                result = rawFn.apply(this, args);
+                return result;
+              } finally {
+                recordEntryTiming(record, now() - t0, isThenable(result));
+              }
+            };
+            try {
+              entryObj.fn = candidate;
+              if (entryObj.fn === candidate) {
+                wrappedFn = candidate;
+              }
+            } catch {
+              wrappedFn = rawFn;
+            }
+          }
+        }
+
+        if (typeof rawFn === "function") {
+          recordByOriginalFn.set(rawFn, record);
+        }
+        if (typeof wrappedFn === "function" && wrappedFn !== rawFn) {
+          recordByWrapper.set(wrappedFn, record);
+        }
+        preMonitorEntries.push({record, rawFn, wrappedFn, entry: entryObj});
+      }
+    }
+  }
 
   /**
    * @typedef {object} OnceContext
@@ -198,26 +277,6 @@ export function installHooksProbe(options = {}) {
   }
 
   /**
-   * @param {HookEntryRecord} record
-   * @param {number} durationMs
-   */
-  function recordEntryTiming(record, durationMs) {
-    const dt = Math.max(0, roundMs(durationMs));
-    record.calls += 1;
-    record.totalMs = roundMs(record.totalMs + dt);
-    if (dt > record.maxMs) record.maxMs = dt;
-
-    if (onHookCall && !notifying) {
-      notifying = true;
-      try {
-        onHookCall({...record}, dt);
-      } finally {
-        notifying = false;
-      }
-    }
-  }
-
-  /**
    * @param {string} hookName
    * @param {number} durationMs
    */
@@ -276,6 +335,7 @@ export function installHooksProbe(options = {}) {
       moduleId: attr.moduleId,
       attributionSource: attr.attributionSource,
       calls: 0,
+      asyncCalls: 0,
       totalMs: 0,
       maxMs: 0
     };
@@ -289,10 +349,12 @@ export function installHooksProbe(options = {}) {
       if (isOnce) untrackById(record.id);
       if (!isMeasuring()) return fn.apply(this, args);
       const t0 = now();
+      let result;
       try {
-        return fn.apply(this, args);
+        result = fn.apply(this, args);
+        return result;
       } finally {
-        recordEntryTiming(record, now() - t0);
+        recordEntryTiming(record, now() - t0, isThenable(result));
       }
     };
 
@@ -325,6 +387,7 @@ export function installHooksProbe(options = {}) {
       moduleId: attr.moduleId,
       attributionSource: attr.attributionSource,
       calls: 0,
+      asyncCalls: 0,
       totalMs: 0,
       maxMs: 0
     };
@@ -344,10 +407,12 @@ export function installHooksProbe(options = {}) {
       cleanup();
       if (!isMeasuring()) return fn.apply(this, args);
       const t0 = now();
+      let result;
       try {
-        return fn.apply(this, args);
+        result = fn.apply(this, args);
+        return result;
       } finally {
-        recordEntryTiming(record, now() - t0);
+        recordEntryTiming(record, now() - t0, isThenable(result));
       }
     };
 
@@ -414,8 +479,14 @@ export function installHooksProbe(options = {}) {
         untrackById(directRec.id);
       }
 
-      const preIdx = preMonitorEntries.findIndex(item => item.record.hookName === hookName && item.rawFn === fnOrId);
-      if (preIdx >= 0) preMonitorEntries.splice(preIdx, 1);
+      const preIdx = preMonitorEntries.findIndex(item => (
+        item.record.hookName === hookName
+        && (item.rawFn === fnOrId || item.wrappedFn === fnOrId)
+      ));
+      if (preIdx >= 0) {
+        const [pre] = preMonitorEntries.splice(preIdx, 1);
+        return origOff?.call(this, hook, /** @type {(...args: unknown[]) => unknown} */ (pre.wrappedFn));
+      }
     }
 
     return origOff?.call(this, hook, fnOrId);
@@ -476,7 +547,9 @@ export function installHooksProbe(options = {}) {
       if (eventsObj && typeof eventsObj === "object") {
         const list = eventsObj[pre.record.hookName];
         const stillLive = Array.isArray(list) && list.some(
-          item => (typeof item.id === "number" && item.id === pre.record.id) || item.fn === pre.rawFn
+          item => (typeof item.id === "number" && item.id === pre.record.id)
+            || item.fn === pre.wrappedFn
+            || item.fn === pre.rawFn
         );
         if (!stillLive) {
           preMonitorEntries.splice(i, 1);
@@ -509,7 +582,7 @@ export function installHooksProbe(options = {}) {
           attributionSource: rec.attributionSource
         };
       }
-      const pre = preMonitorEntries.find(item => item.rawFn === fn);
+      const pre = preMonitorEntries.find(item => item.rawFn === fn || item.wrappedFn === fn);
       if (pre) {
         return {
           moduleId: pre.record.moduleId,
@@ -520,6 +593,15 @@ export function installHooksProbe(options = {}) {
       return null;
     },
     dispose() {
+      for (const pre of preMonitorEntries) {
+        if (pre.wrappedFn !== pre.rawFn && pre.entry?.fn === pre.wrappedFn) {
+          try {
+            pre.entry.fn = pre.rawFn;
+          } catch {
+            // Ignore non-writable restore failures.
+          }
+        }
+      }
       HooksObj.on = origOn;
       if (origOnce) HooksObj.once = origOnce;
       if (origOff) HooksObj.off = origOff;
@@ -848,7 +930,7 @@ export function installAssetFailureProbes(options) {
           recordFailure(url, inferAssetKind(url, res.initiatorType), "performance-resource", `http-${status}`);
         }
       });
-      resourceObserver.observe({type: "resource", buffered: false});
+      resourceObserver.observe({type: "resource", buffered: true});
     } catch {
       resourceObserver = null;
     }
@@ -875,8 +957,220 @@ export function installAssetFailureProbes(options) {
 }
 
 /**
- * Safely inspect public/readable `lib-wrapper` chain info without writing state
- * or assuming private undocumented fields.
+ * @typedef {object} LibWrapperObserverHandle
+ * @property {boolean} attached
+ * @property {() => Array<{ target: string; wrappers: Array<{ moduleId: string; mode: string; order: number }> }>} getChains
+ * @property {() => void} dispose
+ */
+
+/** @type {WeakMap<object, LibWrapperObserverHandle>} */
+const libWrapperObservers = new WeakMap();
+
+/**
+ * Check whether an object property can safely be assigned without throwing in strict mode.
+ * @param {object} obj
+ * @param {string} prop
+ * @returns {boolean}
+ */
+function canPatchMethod(obj, prop) {
+  if (!obj || typeof obj !== "object") return false;
+  if (Object.prototype.hasOwnProperty.call(obj, prop)) {
+    const desc = Object.getOwnPropertyDescriptor(obj, prop);
+    return Boolean(desc && desc.writable);
+  }
+  return Object.isExtensible(obj);
+}
+
+/**
+ * Install a non-invasive observer on `globalThis.libWrapper` (`register` / `unregister` / `unregister_all`)
+ * stored via a module-scoped WeakMap so no extra property is added to `libWrapper`.
+ * Falls back cleanly with `attached: false` if `libWrapper` is absent, a fallback shim, or frozen.
+ * @param {object} [options]
+ * @param {Record<string, unknown>} [options.libWrapper]
+ * @returns {LibWrapperObserverHandle}
+ */
+export function installLibWrapperObserver(options = {}) {
+  const lw = /** @type {Record<string, unknown> | undefined} */ (
+    options.libWrapper ?? (/** @type {Record<string, unknown>} */ (globalThis).libWrapper)
+  );
+  if (!lw || typeof lw !== "object") {
+    return {attached: false, getChains: () => [], dispose() {}};
+  }
+
+  const existing = libWrapperObservers.get(lw);
+  if (existing) return existing;
+
+  if (typeof lw.register !== "function" || lw.is_fallback === true || !canPatchMethod(lw, "register")) {
+    return {attached: false, getChains: () => [], dispose() {}};
+  }
+
+  const origRegister = /** @type {Function} */ (lw.register);
+  const hasOwnRegister = Object.prototype.hasOwnProperty.call(lw, "register");
+  const origUnregister = typeof lw.unregister === "function" && canPatchMethod(lw, "unregister")
+    ? /** @type {Function} */ (lw.unregister)
+    : null;
+  const hasOwnUnregister = Object.prototype.hasOwnProperty.call(lw, "unregister");
+  const origUnregisterAll = typeof lw.unregister_all === "function" && canPatchMethod(lw, "unregister_all")
+    ? /** @type {Function} */ (lw.unregister_all)
+    : null;
+  const hasOwnUnregisterAll = Object.prototype.hasOwnProperty.call(lw, "unregister_all");
+
+  let nextOrder = 0;
+  /** @type {Array<{ regId: number | null; moduleId: string; target: string; mode: string; order: number }>} */
+  const entries = [];
+
+  /**
+   * @this {unknown}
+   * @param {unknown} packageId
+   * @param {unknown} target
+   * @param {unknown} fn
+   * @param {unknown} [type]
+   * @param {...unknown} rest
+   * @returns {unknown}
+   */
+  const wrappedRegister = function wrappedLibWrapperRegister(packageId, target, fn, type, ...rest) {
+    const res = Reflect.apply(origRegister, this, [packageId, target, fn, type, ...rest]);
+    try {
+      const moduleId = typeof packageId === "string" && packageId.trim() ? packageId.trim() : "unknown";
+      const targetStr = typeof target === "string" ? target.trim() : "";
+      const regId = typeof res === "number" && Number.isFinite(res) ? res : null;
+      const mode = typeof type === "string" && type.trim() ? type.trim().toUpperCase() : "WRAPPER";
+      if (targetStr) {
+        for (let i = entries.length - 1; i >= 0; i--) {
+          const item = entries[i];
+          const sameRegId = regId !== null && item.regId === regId;
+          const sameModuleTarget = item.moduleId === moduleId && item.target === targetStr;
+          if (sameRegId || sameModuleTarget) {
+            entries.splice(i, 1);
+          }
+        }
+        entries.push({regId, moduleId, target: targetStr, mode, order: nextOrder++});
+      }
+    } catch {
+      // Never disturb libWrapper.register return value or error flow.
+    }
+    return res;
+  };
+
+  /**
+   * @this {unknown}
+   * @param {unknown} packageId
+   * @param {unknown} targetOrId
+   * @param {...unknown} rest
+   * @returns {unknown}
+   */
+  const wrappedUnregisterFn = function wrappedLibWrapperUnregister(packageId, targetOrId, ...rest) {
+    const res = Reflect.apply(/** @type {Function} */ (origUnregister), this, [packageId, targetOrId, ...rest]);
+    try {
+      const moduleId = typeof packageId === "string" && packageId.trim() ? packageId.trim() : "";
+      if (typeof targetOrId === "number") {
+        for (let i = entries.length - 1; i >= 0; i--) {
+          if (entries[i].regId === targetOrId && (!moduleId || entries[i].moduleId === moduleId)) {
+            entries.splice(i, 1);
+          }
+        }
+      } else if (typeof targetOrId === "string") {
+        const targetStr = targetOrId.trim();
+        for (let i = entries.length - 1; i >= 0; i--) {
+          if (entries[i].target === targetStr && (!moduleId || entries[i].moduleId === moduleId)) {
+            entries.splice(i, 1);
+          }
+        }
+      }
+    } catch {
+      // Ignore observer cleanup failures.
+    }
+    return res;
+  };
+  const wrappedUnregister = origUnregister ? wrappedUnregisterFn : null;
+
+  /**
+   * @this {unknown}
+   * @param {unknown} packageId
+   * @param {...unknown} rest
+   * @returns {unknown}
+   */
+  const wrappedUnregisterAllFn = function wrappedLibWrapperUnregisterAll(packageId, ...rest) {
+    const res = Reflect.apply(/** @type {Function} */ (origUnregisterAll), this, [packageId, ...rest]);
+    try {
+      const moduleId = typeof packageId === "string" && packageId.trim() ? packageId.trim() : "";
+      if (moduleId) {
+        for (let i = entries.length - 1; i >= 0; i--) {
+          if (entries[i].moduleId === moduleId) {
+            entries.splice(i, 1);
+          }
+        }
+      }
+    } catch {
+      // Ignore observer cleanup failures.
+    }
+    return res;
+  };
+  const wrappedUnregisterAll = origUnregisterAll ? wrappedUnregisterAllFn : null;
+
+  const restore = () => {
+    try {
+      if (lw.register === wrappedRegister) {
+        if (hasOwnRegister) lw.register = origRegister;
+        else delete lw.register;
+      }
+      if (wrappedUnregister && origUnregister && lw.unregister === wrappedUnregister) {
+        if (hasOwnUnregister) lw.unregister = origUnregister;
+        else delete lw.unregister;
+      }
+      if (wrappedUnregisterAll && origUnregisterAll && lw.unregister_all === wrappedUnregisterAll) {
+        if (hasOwnUnregisterAll) lw.unregister_all = origUnregisterAll;
+        else delete lw.unregister_all;
+      }
+    } catch {
+      // Ignore teardown failures.
+    }
+  };
+
+  try {
+    lw.register = wrappedRegister;
+    if (wrappedUnregister) lw.unregister = wrappedUnregister;
+    if (wrappedUnregisterAll) lw.unregister_all = wrappedUnregisterAll;
+  } catch {
+    restore();
+    return {attached: false, getChains: () => [], dispose() {}};
+  }
+
+  /** @type {LibWrapperObserverHandle} */
+  const handle = {
+    attached: true,
+    getChains() {
+      /** @type {Map<string, Array<{ moduleId: string; mode: string; order: number }>>} */
+      const byTarget = new Map();
+      for (const item of entries) {
+        let list = byTarget.get(item.target);
+        if (!list) {
+          list = [];
+          byTarget.set(item.target, list);
+        }
+        list.push({moduleId: item.moduleId, mode: item.mode, order: item.order});
+      }
+      /** @type {Array<{ target: string; wrappers: Array<{ moduleId: string; mode: string; order: number }> }>} */
+      const chains = [];
+      for (const [target, wrappers] of byTarget.entries()) {
+        wrappers.sort((a, b) => a.order - b.order);
+        chains.push({target, wrappers});
+      }
+      return chains;
+    },
+    dispose() {
+      restore();
+      libWrapperObservers.delete(lw);
+    }
+  };
+
+  libWrapperObservers.set(lw, handle);
+  return handle;
+}
+
+/**
+ * Safely inspect public/readable `lib-wrapper` chain info or observer-captured registrations
+ * without writing state or assuming private undocumented fields.
  * @param {object} [env]
  * @param {{ get(id: string): { active?: boolean; api?: Record<string, unknown> } | undefined }} [env.modules]
  * @param {Record<string, unknown>} [env.libWrapper]
@@ -916,6 +1210,11 @@ export function readLibWrapperChains(env = {}) {
         chains.push({target, wrappers});
       }
       return normalizeWrapperProbe({state: "ok", chains});
+    }
+
+    const observer = lwGlobal && typeof lwGlobal === "object" ? libWrapperObservers.get(lwGlobal) : undefined;
+    if (observer?.attached) {
+      return normalizeWrapperProbe({state: "ok", chains: observer.getChains()});
     }
 
     return normalizeWrapperProbe({state: "unreadable", chains: []});
