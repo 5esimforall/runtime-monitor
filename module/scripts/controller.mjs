@@ -49,8 +49,10 @@ function defaultPerfNow() {
  */
 function safeGetSetting(namespace, key, fallback) {
   try {
-    if (typeof globalThis.game?.settings?.get !== "function") return fallback;
-    const value = globalThis.game.settings.get(namespace, key);
+    const g = typeof game !== "undefined" ? game : undefined;
+    if (typeof g?.settings?.get !== "function") return fallback;
+    const settings = /** @type {{ get(namespace: string, key: string): unknown }} */ (/** @type {unknown} */ (g.settings));
+    const value = settings.get(namespace, key);
     return value === undefined ? fallback : /** @type {T} */ (value);
   } catch {
     return fallback;
@@ -62,13 +64,15 @@ function safeGetSetting(namespace, key, fallback) {
  */
 function createDefaultEnv() {
   return {
-    getModuleVersion: () => String(globalThis.game?.modules?.get(MODULE_ID)?.version ?? "0.2.0"),
+    getModuleVersion: () => String((typeof game !== "undefined" ? game?.modules?.get(MODULE_ID)?.version : undefined) ?? "0.2.0"),
     getFoundryMeta: () => {
-      const g = globalThis.game;
+      const g = typeof game !== "undefined" ? game : undefined;
       const roleNum = g?.user?.role;
-      const roleNames = globalThis.CONST?.USER_ROLE_NAMES;
-      const userRole = roleNum !== undefined && roleNames && roleNames[roleNum]
-        ? String(roleNames[roleNum])
+      const roleNames = /** @type {Readonly<Record<string, string>> | undefined} */ (
+        typeof CONST !== "undefined" ? CONST?.USER_ROLE_NAMES : undefined
+      );
+      const userRole = roleNum !== undefined && roleNames && roleNames[String(roleNum)]
+        ? String(roleNames[String(roleNum)])
         : (g?.user?.isGM ? "GAMEMASTER" : "PLAYER");
       return {
         foundryVersion: String(g?.version ?? ""),
@@ -78,7 +82,7 @@ function createDefaultEnv() {
       };
     },
     getActiveModules: () => {
-      const modules = globalThis.game?.modules;
+      const modules = typeof game !== "undefined" ? game?.modules : undefined;
       if (!modules) return [];
       /** @type {Array<{ id: string; title: string; version: string }>} */
       const active = [];
@@ -97,8 +101,10 @@ function createDefaultEnv() {
       const noCanvas = Boolean(safeGetSetting("core", "noCanvas", false));
       const maxFPS = Number(safeGetSetting("core", "maxFPS", 60));
       const performanceMode = Number(safeGetSetting("core", "performanceMode", 2));
-      const cv = globalThis.canvas;
-      const rawCacheMem = globalThis.foundry?.canvas?.TextureLoader?.approximateTotalMemoryUsage;
+      const cv = typeof canvas !== "undefined" ? canvas : undefined;
+      const rawCacheMem = typeof foundry !== "undefined"
+        ? foundry?.canvas?.TextureLoader?.approximateTotalMemoryUsage
+        : undefined;
       return {
         noCanvas,
         canvasReady: Boolean(cv && cv.initialized !== false && cv.ready !== false),
@@ -110,16 +116,21 @@ function createDefaultEnv() {
       };
     },
     getClientEnvironment: () => {
-      const cv = globalThis.canvas;
-      const g = globalThis.game;
+      const cv = typeof canvas !== "undefined" ? canvas : undefined;
+      const g = typeof game !== "undefined" ? game : undefined;
       const latencyMs = typeof g?.time?.averageLatency === "number" ? g.time.averageLatency : null;
 
-      const gl = cv?.app?.renderer?.gl ?? cv?.app?.renderer?.context?.gl ?? null;
+      const renderer = /** @type {(PIXI.IRenderer<HTMLCanvasElement> & { gl?: PIXI.IRenderingContext; context?: { gl?: PIXI.IRenderingContext } }) | undefined} */ (
+        cv?.app?.renderer
+      );
+      const gl = renderer?.gl ?? renderer?.context?.gl ?? null;
       let gpuRenderer = null;
       let maxTextureSize = null;
       if (gl) {
         try {
-          const supportCls = globalThis.foundry?.applications?.sidebar?.apps?.SupportDetails;
+          const supportCls = typeof foundry !== "undefined"
+            ? foundry?.applications?.sidebar?.apps?.SupportDetails
+            : undefined;
           if (typeof supportCls?.getWebGLRendererInfo === "function") {
             gpuRenderer = supportCls.getWebGLRendererInfo(gl) ?? null;
           } else if (typeof gl.getExtension === "function" && typeof gl.getParameter === "function") {
@@ -162,26 +173,27 @@ function createDefaultEnv() {
       });
     },
     getLibWrapperEnv: () => ({
-      modules: globalThis.game?.modules,
+      modules: typeof game !== "undefined" ? game?.modules : undefined,
       libWrapper: /** @type {Record<string, unknown> | undefined} */ (/** @type {Record<string, unknown>} */ (globalThis).libWrapper)
     }),
-    getPeerModule: (/** @type {string} */ id) => globalThis.game?.modules?.get(id),
+    getPeerModule: (/** @type {string} */ id) => (typeof game !== "undefined" ? game?.modules?.get(id) : undefined),
     getDefaultSampleMs: () => {
       const sec = Number(safeGetSetting(MODULE_ID, SETTINGS.DEFAULT_SAMPLE_SECONDS, 15));
       return Number.isFinite(sec) && sec > 0 ? sec * 1000 : DEFAULT_SAMPLE_MS;
     },
     saveDataToFile: (/** @type {string} */ data, /** @type {string} */ type, /** @type {string} */ filename) => {
-      if (typeof globalThis.foundry?.utils?.saveDataToFile === "function") {
-        globalThis.foundry.utils.saveDataToFile(data, type, filename);
+      const saveFn = typeof foundry !== "undefined" ? foundry?.utils?.saveDataToFile : undefined;
+      if (typeof saveFn === "function") {
+        saveFn(data, type, filename);
         return true;
       }
       return false;
     },
     notifyInfo: (/** @type {string} */ msg) => {
-      globalThis.ui?.notifications?.info?.(msg);
+      (typeof ui !== "undefined" ? ui : undefined)?.notifications?.info?.(msg);
     },
     notifyWarn: (/** @type {string} */ msg) => {
-      globalThis.ui?.notifications?.warn?.(msg);
+      (typeof ui !== "undefined" ? ui : undefined)?.notifications?.warn?.(msg);
     },
     requestAnimationFrameFn: (/** @type {FrameRequestCallback} */ cb) => (
       typeof globalThis.requestAnimationFrame === "function"
@@ -569,7 +581,9 @@ export class RuntimeController {
    * @returns {boolean}
    */
   hasPeerOpener(id) {
-    const peer = this.#env.getPeerModule(id);
+    const peer = /** @type {{ active?: boolean; api?: { open?: (payload?: Record<string, unknown>) => unknown } } | undefined} */ (
+      this.#env.getPeerModule(id)
+    );
     return Boolean(peer?.active && typeof peer.api?.open === "function");
   }
 
@@ -580,9 +594,11 @@ export class RuntimeController {
    * @returns {Promise<unknown> | false}
    */
   openPeer(id, payload) {
-    const peer = this.#env.getPeerModule(id);
+    const peer = /** @type {{ active?: boolean; api?: { open?: (payload?: Record<string, unknown>) => Promise<unknown> | unknown } } | undefined} */ (
+      this.#env.getPeerModule(id)
+    );
     if (!peer?.active || typeof peer.api?.open !== "function") return false;
-    return peer.api.open(payload);
+    return /** @type {Promise<unknown>} */ (peer.api.open(payload));
   }
 
   /** @returns {Record<string, number>} */
@@ -791,7 +807,7 @@ export class RuntimeController {
       }
     };
 
-    const priority = globalThis.PIXI?.UPDATE_PRIORITY?.LOW ?? -25;
+    const priority = (typeof PIXI !== "undefined" ? PIXI?.UPDATE_PRIORITY?.LOW : undefined) ?? -25;
     try {
       ticker.add(onTick, this, priority);
       this.#tickerRef = ticker;

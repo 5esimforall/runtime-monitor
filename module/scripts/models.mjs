@@ -1285,7 +1285,7 @@ export function scanCanvasLoad(env = {}) {
   const cacheTextureMemoryBytes = normalizeOptionalBytes(
     "cacheTextureMemoryBytes" in env
       ? env.cacheTextureMemoryBytes
-      : globalThis.foundry?.canvas?.TextureLoader?.approximateTotalMemoryUsage
+      : (typeof foundry !== "undefined" ? foundry?.canvas?.TextureLoader?.approximateTotalMemoryUsage : undefined)
   );
 
   if (noCanvas || !cv) {

@@ -61,6 +61,16 @@ function defaultNow() {
  */
 
 /**
+ * @typedef {object} DynamicHooksTable
+ * @property {Record<string, Array<{ hook?: string; id?: number; fn: (...args: unknown[]) => unknown; once?: boolean }>>} [events]
+ * @property {(hook: string, fn: (...args: unknown[]) => unknown, options?: Record<string, unknown>) => number} on
+ * @property {(hook: string, fn: (...args: unknown[]) => unknown, options?: Record<string, unknown>) => number} [once]
+ * @property {(hook: string, fnOrId: number | ((...args: unknown[]) => unknown)) => unknown} [off]
+ * @property {(hook: string, ...args: unknown[]) => boolean} [call]
+ * @property {(hook: string, ...args: unknown[]) => boolean} [callAll]
+ */
+
+/**
  * Wrap Foundry's `Hooks.on`, `Hooks.once`, `Hooks.off`, `Hooks.call`, and `Hooks.callAll`
  * to attribute registrations at registration time, wrap pre-monitor entries in place when writable,
  * preserve exact native return values and `false` interception semantics, support `off(hook, id | originalFn)`
@@ -74,8 +84,8 @@ function defaultNow() {
  * @returns {HooksProbeHandle}
  */
 export function installHooksProbe(options = {}) {
-  const HooksObj = options.HooksObj ?? globalThis.Hooks;
-  if (!HooksObj || typeof HooksObj.on !== "function") {
+  const rawHooksObj = options.HooksObj ?? (typeof Hooks !== "undefined" ? Hooks : undefined);
+  if (!rawHooksObj || typeof rawHooksObj.on !== "function") {
     return {
       getEntries: () => [],
       getGroupCallTotals: () => new Map(),
@@ -84,6 +94,7 @@ export function installHooksProbe(options = {}) {
       dispose: () => {}
     };
   }
+  const HooksObj = /** @type {DynamicHooksTable} */ (/** @type {unknown} */ (rawHooksObj));
 
   const existing = /** @type {Record<symbol, HooksProbeHandle>} */ (/** @type {unknown} */ (HooksObj))[HOOKS_PROBE_SYM];
   if (existing) return existing;
@@ -768,10 +779,12 @@ function extractDomAssetError(event) {
 export function installAssetFailureProbes(options) {
   const tracker = options.tracker;
   const win = options.win ?? (typeof window !== "undefined" ? window : undefined);
-  const TextureLoaderClass = options.TextureLoaderClass ?? globalThis.foundry?.canvas?.TextureLoader;
-  const SoundClass = options.SoundClass ?? globalThis.foundry?.audio?.Sound;
+  const TextureLoaderClass = options.TextureLoaderClass ?? (typeof foundry !== "undefined" ? foundry?.canvas?.TextureLoader : undefined);
+  const SoundClass = options.SoundClass ?? (typeof foundry !== "undefined" ? foundry?.audio?.Sound : undefined);
   const PerfObsClass = options.PerformanceObserverClass ?? globalThis.PerformanceObserver;
-  const getScene = typeof options.getScene === "function" ? options.getScene : () => globalThis.canvas?.scene ?? null;
+  const getScene = typeof options.getScene === "function"
+    ? options.getScene
+    : () => (typeof canvas !== "undefined" ? canvas?.scene ?? null : null);
   const now = typeof options.now === "function" ? options.now : () => Date.now();
 
   /**
@@ -1178,7 +1191,7 @@ export function installLibWrapperObserver(options = {}) {
  */
 export function readLibWrapperChains(env = {}) {
   try {
-    const modules = env.modules ?? globalThis.game?.modules;
+    const modules = env.modules ?? (typeof game !== "undefined" ? game?.modules : undefined);
     const mod = modules?.get?.("lib-wrapper");
     if (!mod || !mod.active) {
       return normalizeWrapperProbe({state: "absent", chains: []});

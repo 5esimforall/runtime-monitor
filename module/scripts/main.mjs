@@ -25,9 +25,9 @@ import {RuntimeMonitorApp} from "./workbench.mjs";
  * @param {Record<string, unknown>} [env.libWrapper]
  */
 export function bootstrapRuntimeMonitor(env = {}) {
-  const HooksObj = env.HooksObj ?? globalThis.Hooks;
-  const getGame = () => env.gameObj ?? globalThis.game;
-  const getFoundry = () => env.foundryObj ?? globalThis.foundry;
+  const HooksObj = env.HooksObj ?? (typeof Hooks !== "undefined" ? Hooks : undefined);
+  const getGame = () => env.gameObj ?? (typeof game !== "undefined" ? game : undefined);
+  const getFoundry = () => env.foundryObj ?? (typeof foundry !== "undefined" ? foundry : undefined);
 
   const controller = new RuntimeController();
   const hooksProbe = installHooksProbe({
@@ -80,13 +80,20 @@ export function bootstrapRuntimeMonitor(env = {}) {
       controller.recordHookError(
         String(location ?? ""),
         error,
-        /** @type {Record<string, unknown> | undefined} */ (data)
+        data && typeof data === "object" ? data : undefined
       );
     });
 
-    const registerOnce = typeof HooksObj.once === "function"
-      ? HooksObj.once.bind(HooksObj)
-      : HooksObj.on.bind(HooksObj);
+    /**
+     * @template {Hooks.HookName} K
+     * @param {K} hook
+     * @param {Hooks.Function<K>} fn
+     */
+    const registerOnce = (hook, fn) => (
+      typeof HooksObj.once === "function"
+        ? HooksObj.once(hook, fn)
+        : HooksObj.on(hook, fn)
+    );
 
     registerOnce("libWrapper.Ready", () => {
       ensureLibWrapperObserver();
@@ -150,13 +157,13 @@ export function bootstrapRuntimeMonitor(env = {}) {
     });
 
     HooksObj.on("canvasTearDown", () => controller.onLifecyclePhase("canvasTearDown"));
-    HooksObj.on("canvasInit", (/** @type {{ scene?: { id?: string; name?: string } | null } | null} */ cv) => {
+    HooksObj.on("canvasInit", cv => {
       controller.onLifecyclePhase("canvasInit", cv?.scene ?? null);
     });
-    HooksObj.on("canvasDraw", (/** @type {{ scene?: { id?: string; name?: string } | null } | null} */ cv) => {
+    HooksObj.on("canvasDraw", cv => {
       controller.onLifecyclePhase("canvasDraw", cv?.scene ?? null);
     });
-    HooksObj.on("canvasReady", (/** @type {{ scene?: { id?: string; name?: string } | null } | null} */ cv) => {
+    HooksObj.on("canvasReady", cv => {
       controller.onLifecyclePhase("canvasReady", cv?.scene ?? null);
     });
 
@@ -171,7 +178,7 @@ export function bootstrapRuntimeMonitor(env = {}) {
       }
 
       const sidebarLayout = g?.modules?.get("sidebar-layout");
-      if (sidebarLayout?.active && typeof sidebarLayout.api?.registerAction === "function") {
+      if (g?.i18n && sidebarLayout?.active && typeof sidebarLayout.api?.registerAction === "function") {
         sidebarLayout.api.registerAction({
           id: `${MODULE_ID}.open`,
           label: g.i18n.localize("RUNTIMEMONITOR.Sidebar.OpenLabel"),
@@ -198,6 +205,6 @@ export function bootstrapRuntimeMonitor(env = {}) {
   };
 }
 
-export const runtime = typeof globalThis.Hooks?.on === "function"
+export const runtime = typeof Hooks !== "undefined" && typeof Hooks.on === "function"
   ? bootstrapRuntimeMonitor()
   : null;

@@ -26,8 +26,9 @@ let activeApp = null;
  * @returns {string}
  */
 function l(key) {
-  if (typeof globalThis.game?.i18n?.localize === "function") {
-    return globalThis.game.i18n.localize(key);
+  const i18n = typeof game !== "undefined" ? game?.i18n : undefined;
+  if (typeof i18n?.localize === "function") {
+    return i18n.localize(key);
   }
   return key;
 }
@@ -39,8 +40,14 @@ function l(key) {
  * @returns {string}
  */
 function t(key, data = {}) {
-  if (typeof globalThis.game?.i18n?.format === "function") {
-    return globalThis.game.i18n.format(key, data);
+  const i18n = typeof game !== "undefined" ? game?.i18n : undefined;
+  if (typeof i18n?.format === "function") {
+    /** @type {Record<string, string>} */
+    const stringData = {};
+    for (const [k, v] of Object.entries(data)) {
+      stringData[k] = String(v ?? "");
+    }
+    return i18n.format(key, stringData);
   }
   return key;
 }
@@ -158,8 +165,11 @@ function fmtTime(ts) {
   }
 }
 
-const BaseApplicationV2 = globalThis.foundry?.applications?.api?.ApplicationV2
-  ?? /** @type {typeof foundry.applications.api.ApplicationV2} */ (class {});
+const BaseApplicationV2 = /** @type {typeof foundry.applications.api.ApplicationV2} */ (
+  typeof foundry !== "undefined" && foundry?.applications?.api?.ApplicationV2
+    ? foundry.applications.api.ApplicationV2
+    : class {}
+);
 
 /**
  * Local runtime diagnostics workbench (`ApplicationV2`, zero Handlebars).
@@ -289,7 +299,7 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
    * @param {Record<string, unknown>} _context
    * @param {Record<string, unknown>} _options
    */
-  _renderHTML(_context, _options) {
+  async _renderHTML(_context, _options) {
     const shell = el("div", "rm-shell");
     shell.append(
       this.#buildTopBar(),

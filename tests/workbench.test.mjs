@@ -34,14 +34,14 @@ class MockApplicationV2 {
     content.className = "window-content runtime-monitor-content";
     frame.append(content);
     this.element = frame;
-    const result = this._renderHTML({}, {});
+    const result = await this._renderHTML({}, {});
     this._replaceHTML(result, content, {});
     document.body.append(frame);
     this.rendered = true;
     await this._onRender({}, {});
     return this;
   }
-  _renderHTML() { return document.createElement("div"); }
+  async _renderHTML() { return document.createElement("div"); }
   _replaceHTML(result, content) { content.replaceChildren(result); }
   async _onRender() {}
   _onClose() {}
