@@ -44,7 +44,7 @@ projects/runtime-monitor/
   tools/              check-lang.mjs、语法检查与打包脚本
 ```
 
-`module.json`：id `runtime-monitor`，标题 `Runtime Monitor · 运行态监视器`，版本 `0.1.0`，`"library": true`，兼容 `minimum 13 / verified 13.351 / maximum 13`，**不声明任何 `requires`**。语言映射沿用工作区惯例（`en` 与 `cn`/`zh`/`zh-CN`/`zh-Hans` 指向 `lang/cn.json`），本地化键前缀为 `RUNTIMEMONITOR.`。
+`module.json`：id `runtime-monitor`，标题 `Runtime Monitor · 运行态监视器`，版本 `0.2.0`，`"library": true`，兼容 `minimum 13 / verified 13.351 / maximum 13`，**不声明任何 `requires`**。语言映射沿用工作区惯例（`en` 与 `cn`/`zh`/`zh-CN`/`zh-Hans` 指向 `lang/cn.json`），本地化键前缀为 `RUNTIMEMONITOR.`。
 
 ## 3. 领域术语
 

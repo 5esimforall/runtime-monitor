@@ -62,7 +62,7 @@ function safeGetSetting(namespace, key, fallback) {
  */
 function createDefaultEnv() {
   return {
-    getModuleVersion: () => String(globalThis.game?.modules?.get(MODULE_ID)?.version ?? "0.1.0"),
+    getModuleVersion: () => String(globalThis.game?.modules?.get(MODULE_ID)?.version ?? "0.2.0"),
     getFoundryMeta: () => {
       const g = globalThis.game;
       const roleNum = g?.user?.role;

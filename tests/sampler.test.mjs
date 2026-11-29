@@ -185,7 +185,7 @@ test("RuntimeController stops rAF and PIXI ticker when sampling stops and workbe
     setTimeoutFn: timers.setTimeoutFn,
     clearTimeoutFn: timers.clearTimeoutFn,
     env: /** @type {any} */ ({
-      getModuleVersion: () => "0.1.0",
+      getModuleVersion: () => "0.2.0",
       getFoundryMeta: () => ({foundryVersion: "13.351", systemId: "dnd5e", worldId: "w", userRole: "GM"}),
       getActiveModules: () => [],
       getCanvasEnv: () => ({

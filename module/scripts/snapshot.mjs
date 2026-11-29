@@ -173,7 +173,7 @@ export function buildSnapshot(input) {
   return {
     schemaVersion: SCHEMA_VERSION,
     producer: MODULE_ID,
-    moduleVersion: String(input.moduleVersion || "0.1.0"),
+    moduleVersion: String(input.moduleVersion || "0.2.0"),
     exportedAt: new Date(exportedAtMs).toISOString(),
     foundryVersion: String(input.foundryVersion || ""),
     systemId: String(input.systemId || ""),

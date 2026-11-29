@@ -34,6 +34,10 @@
 
 ## 版本记录
 
+### 0.2.0
+
+- 测量口径与诊断增强：声明 `library: true` 提前加载并原地包装 `pre-monitor` 回调计时；修正 `canvasReady` 阶段跨度并标注异步 Hook 回调；新增 `PIXI Ticker` 与 `rAF` 双路帧率采样及 `idle` 状态；新增 `libWrapper` 注册旁路观察与 `buffered: true` 资源 4xx/5xx 捕获；补充 `TextureLoader` GPU 缓存估算与本机环境基线（延迟、GPU 渲染器、SwiftShader 检测、WebGL2 与最大纹理）。
+
 ### 0.1.0
 
-- 初始发布：启动与场景切换瀑布、早期 `Hooks` 归因与零闲置耗时开关、`PIXI Ticker` / `rAF` 双路帧率与按需画布负载扫描、本机环境基线与 `TextureLoader` 缓存估算、Socket 通道流量统计、会话失败静态资源去重记录、15s/30s 限时深度采样与 `schemaVersion: 1` 诊断快照导出。
+- 初始发布：启动与场景切换瀑布、早期 `Hooks` 归因与零闲置耗时开关、按需画布负载扫描与原生帧率上限对照、Socket 通道流量统计、会话失败静态资源去重记录、15s/30s 限时深度采样与 `schemaVersion: 1` 诊断快照导出。

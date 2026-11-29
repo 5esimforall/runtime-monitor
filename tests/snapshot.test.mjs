@@ -120,7 +120,7 @@ test("buildSnapshot generates valid schemaVersion: 1 envelope with all required 
   });
 
   const env = buildSnapshot({
-    moduleVersion: "0.1.0",
+    moduleVersion: "0.2.0",
     foundryVersion: "13.351",
     systemId: "dnd5e",
     worldId: "test-world",
@@ -167,7 +167,7 @@ test("buildSnapshot generates valid schemaVersion: 1 envelope with all required 
 
   assert.equal(env.schemaVersion, 1);
   assert.equal(env.producer, "runtime-monitor");
-  assert.equal(env.moduleVersion, "0.1.0");
+  assert.equal(env.moduleVersion, "0.2.0");
   assert.equal(env.exportedAt, "2026-11-27T12:00:00.000Z");
   assert.equal(env.foundryVersion, "13.351");
   assert.equal(env.systemId, "dnd5e");
@@ -186,9 +186,9 @@ test("RuntimeController summary() avoids canvas stage traversal while snapshot()
   let gpuName = "Apple M3";
   const controller = new RuntimeController({
     env: {
-      getModuleVersion: () => "0.1.0",
+      getModuleVersion: () => "0.2.0",
       getFoundryMeta: () => ({foundryVersion: "13.351", systemId: "dnd5e", worldId: "w1", userRole: "PLAYER"}),
-      getActiveModules: () => [{id: "runtime-monitor", title: "RM", version: "0.1.0"}],
+      getActiveModules: () => [{id: "runtime-monitor", title: "RM", version: "0.2.0"}],
       getCanvasEnv: () => ({
         noCanvas: false,
         canvasReady: true,

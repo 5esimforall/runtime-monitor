@@ -169,7 +169,7 @@ function resetEnv({withEventTrace = true, withSidebarLayout = true, noCanvas = f
   document.body.replaceChildren();
 
   const modules = new Map();
-  modules.set("runtime-monitor", {id: "runtime-monitor", title: "Runtime Monitor", version: "0.1.0", active: true});
+  modules.set("runtime-monitor", {id: "runtime-monitor", title: "Runtime Monitor", version: "0.2.0", active: true});
   if (withEventTrace) {
     modules.set("event-trace", {
       id: "event-trace",
