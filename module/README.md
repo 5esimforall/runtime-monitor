@@ -34,6 +34,10 @@
 
 ## 版本记录
 
+### 0.2.1
+
+- 接入 `pnpm`、`fvtt-types-v13` 与全量 `@ts-check` 静态类型检查，并统一使用更安全的 Foundry 全局对象访问检查。
+
 ### 0.2.0
 
 - 测量口径与诊断增强：声明 `library: true` 提前加载并原地包装 `pre-monitor` 回调计时；修正 `canvasReady` 阶段跨度并标注异步 Hook 回调；新增 `PIXI Ticker` 与 `rAF` 双路帧率采样及 `idle` 状态；新增 `libWrapper` 注册旁路观察与 `buffered: true` 资源 4xx/5xx 捕获；补充 `TextureLoader` GPU 缓存估算与本机环境基线（延迟、GPU 渲染器、SwiftShader 检测、WebGL2 与最大纹理）。
