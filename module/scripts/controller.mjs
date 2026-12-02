@@ -64,7 +64,7 @@ function safeGetSetting(namespace, key, fallback) {
  */
 function createDefaultEnv() {
   return {
-    getModuleVersion: () => String((typeof game !== "undefined" ? game?.modules?.get(MODULE_ID)?.version : undefined) ?? "0.2.1"),
+    getModuleVersion: () => String((typeof game !== "undefined" ? game?.modules?.get(MODULE_ID)?.version : undefined) ?? "0.2.2"),
     getFoundryMeta: () => {
       const g = typeof game !== "undefined" ? game : undefined;
       const roleNum = g?.user?.role;
