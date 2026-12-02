@@ -278,6 +278,9 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
    */
   applyFocus(focus, {rerender = true} = {}) {
     if (!focus) return;
+    const prevTab = this.#state.tab;
+    const prevModuleId = this.#state.moduleId;
+    const prevHookName = this.#state.hookName;
     const normalized = normalizeFocusTarget(focus);
     this.#state.tab = normalized.tab;
     if (normalized.moduleId !== null || "moduleId" in focus) {
@@ -289,8 +292,12 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
     if (this.#state.tab === "canvas" && !this.#controller.getLastCanvasLoad()) {
       this.#controller.refreshCanvasLoad();
     }
+    const targetChanged =
+      this.#state.tab !== prevTab
+      || this.#state.moduleId !== prevModuleId
+      || this.#state.hookName !== prevHookName;
     if (rerender && this.rendered && this.#els) {
-      this.#renderAll();
+      this.#renderAll({resetScroll: targetChanged});
     }
   }
 
@@ -466,6 +473,7 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
       chips: /** @type {HTMLElement} */ (shell.querySelector('[data-rm-role="chips"]')),
       topActions: /** @type {HTMLElement} */ (shell.querySelector('[data-rm-role="top-actions"]')),
       tabs: /** @type {HTMLElement} */ (shell.querySelector(".rm-tabs")),
+      body: /** @type {HTMLElement} */ (shell.querySelector(".rm-body")),
       notice: /** @type {HTMLElement} */ (shell.querySelector('[data-rm-role="notice"]')),
       panels: /** @type {HTMLElement} */ (shell.querySelector('[data-rm-role="panels"]'))
     };
@@ -481,7 +489,7 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
     search.addEventListener("input", () => {
       this.#state.query = search.value;
       els.clearSearch.hidden = !this.#state.query;
-      this.#renderPanelsPreservingFocus();
+      this.#renderPanelsPreservingFocus({resetScroll: true});
     });
 
     els.shell.addEventListener("click", event => {
@@ -526,7 +534,7 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
       this.#state.query = "";
       (/** @type {HTMLInputElement} */ (this.#els.search)).value = "";
       this.#els.clearSearch.hidden = true;
-      this.#renderPanelsPreservingFocus();
+      this.#renderPanelsPreservingFocus({resetScroll: true});
     }
   }
 
@@ -535,11 +543,12 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
    */
   #switchTab(tab) {
     if (!MONITOR_TABS.includes(tab)) return;
+    const changed = this.#state.tab !== tab;
     this.#state.tab = tab;
     if (tab === "canvas" && !this.#controller.getLastCanvasLoad()) {
       this.#controller.refreshCanvasLoad();
     }
-    this.#renderAll();
+    this.#renderAll({resetScroll: changed});
   }
 
   /**
@@ -554,23 +563,23 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
           (/** @type {HTMLInputElement} */ (this.#els.search)).value = "";
           this.#els.clearSearch.hidden = true;
         }
-        this.#renderPanelsPreservingFocus();
+        this.#renderPanelsPreservingFocus({resetScroll: true});
         this.#els?.search?.focus({preventScroll: true});
         break;
       case "clear-module":
         this.#state.moduleId = null;
-        this.#renderAll();
+        this.#renderAll({resetScroll: true});
         break;
       case "clear-hook":
         this.#state.hookName = null;
-        this.#renderAll();
+        this.#renderAll({resetScroll: true});
         break;
       case "focus-module": {
         const modId = sourceEl.dataset.rmModule;
         if (modId) {
           this.#state.moduleId = modId;
           this.#state.tab = "hooks";
-          this.#renderAll();
+          this.#renderAll({resetScroll: true});
         }
         break;
       }
@@ -579,7 +588,7 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
         if (hookName) {
           this.#state.hookName = hookName;
           this.#state.tab = "hooks";
-          this.#renderAll();
+          this.#renderAll({resetScroll: true});
         }
         break;
       }
@@ -725,13 +734,14 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
     }
   }
 
-  #renderAll() {
+  /** @param {{ resetScroll?: boolean }} [options] */
+  #renderAll({resetScroll = false} = {}) {
     if (!this.#els) return;
     this.#withFocusPreserved(() => {
       this.#renderTopBar();
       this.#renderTabs();
       this.#renderNotice();
-      this.#renderPanels();
+      this.#renderPanels({resetScroll});
     });
   }
 
@@ -743,10 +753,11 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
     });
   }
 
-  #renderPanelsPreservingFocus() {
+  /** @param {{ resetScroll?: boolean }} [options] */
+  #renderPanelsPreservingFocus({resetScroll = false} = {}) {
     if (!this.#els) return;
     this.#withFocusPreserved(() => {
-      this.#renderPanels();
+      this.#renderPanels({resetScroll});
     });
   }
 
@@ -889,9 +900,12 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
     notice.textContent = this.#state.exportNotice;
   }
 
-  #renderPanels() {
+  /** @param {{ resetScroll?: boolean }} [options] */
+  #renderPanels({resetScroll = false} = {}) {
     const panels = this.#els?.panels;
+    const body = this.#els?.body;
     if (!panels) return;
+    const prevScrollTop = resetScroll || !body ? 0 : body.scrollTop;
 
     const panel = el("section", `rm-panel rm-panel--${this.#state.tab}`);
     panel.setAttribute("role", "tabpanel");
@@ -919,6 +933,7 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
     }
 
     panels.replaceChildren(panel);
+    if (body) body.scrollTop = prevScrollTop;
   }
 
   /** @param {HTMLElement} panel */

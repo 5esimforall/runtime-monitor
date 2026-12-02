@@ -428,3 +428,57 @@ test("main.mjs registers client setting, non-restricted menu/keybinding, ready A
     else (/** @type {any} */ (globalThis)).libWrapper = prevGlobalLw;
   }
 });
+
+test("workbench preserves body scroll on same-tab actions and live ticks, and resets on tab switch and search", async () => {
+  resetEnv({withEventTrace: false, noCanvas: false});
+  const controller = new RuntimeController();
+  const app = await RuntimeMonitorApp.open({tab: "hooks"}, controller);
+
+  const body = app.element.querySelector(".rm-body");
+  const panels = app.element.querySelector('[data-rm-role="panels"]');
+  assert.ok(body && panels);
+
+  let panelRebuilds = 0;
+  const origReplace = panels.replaceChildren.bind(panels);
+  panels.replaceChildren = (...nodes) => {
+    panelRebuilds += 1;
+    body.scrollTop = 0;
+    return origReplace(...nodes);
+  };
+
+  // Same-tab toggle-contended preserves .rm-body.scrollTop
+  body.scrollTop = 250;
+  app.element.querySelector('[data-rm-action="toggle-contended"]').click();
+  assert.equal(body.scrollTop, 250);
+
+  // Switching tab resets .rm-body.scrollTop to top
+  app.element.querySelector('[data-rm-tab="assets"]').click();
+  assert.equal(body.scrollTop, 0);
+
+  // Asset kind filter preserves .rm-body.scrollTop
+  body.scrollTop = 250;
+  app.element.querySelector('[data-rm-action="filter-asset-kind"][data-rm-asset-kind="audio"]').click();
+  assert.equal(body.scrollTop, 250);
+
+  // Canvas refresh preserves .rm-body.scrollTop
+  app.element.querySelector('[data-rm-tab="canvas"]').click();
+  assert.equal(body.scrollTop, 0);
+  body.scrollTop = 250;
+  app.element.querySelector('[data-rm-action="refresh-canvas"]').click();
+  assert.equal(body.scrollTop, 250);
+
+  // Live refresh tick preserves .rm-body.scrollTop
+  const rebuildsBeforeTick = panelRebuilds;
+  await new Promise(resolve => setTimeout(resolve, 560));
+  assert.ok(panelRebuilds > rebuildsBeforeTick);
+  assert.equal(body.scrollTop, 250);
+
+  // Typing in search resets .rm-body.scrollTop to top
+  const search = app.element.querySelector('[data-rm-role="search"]');
+  search.value = "scene";
+  search.dispatchEvent(new Event("input", {bubbles: true}));
+  assert.equal(body.scrollTop, 0);
+
+  await app.close();
+  controller.dispose();
+});
