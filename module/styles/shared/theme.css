@@ -1,0 +1,110 @@
+/* Generated from bifrost/src/theme.css. Edit the source, then run pnpm run sync:shared. */
+/*
+ * Bifrost shared theme: Quick Insert's grey-purple and light-grey hues as semantic tokens.
+ * A window or panel opts in with the `bifrost-theme` class. Every color resolves against the nearest
+ * Foundry host's `--color-scheme`, so one class follows both interface themes.
+ * Consumers style their own components with `--bf-*` tokens and never redefine them.
+ * Light-mode text tokens keep at least 4.5:1 contrast on `--bf-bg` and `--bf-field`.
+ */
+.bifrost-theme {
+  color-scheme: var(--color-scheme, light);
+  --bf-bg: light-dark(#dddddde3, #302831e3);
+  --bf-border: #493a50;
+  --bf-line: color-mix(in srgb, var(--bf-text) 18%, transparent);
+  --bf-text: var(--color-text-primary, light-dark(#302831, #efe6d8));
+  --bf-muted: light-dark(#595959, #b6aebc);
+  --bf-accent: light-dark(#454159, #c6b5d7);
+  --bf-field: light-dark(#ffffff50, #00000022);
+  --bf-menu-bg: light-dark(#dddddd, #302831);
+  --bf-hover: light-dark(#99944e29, #9979b924);
+  --bf-selected: light-dark(#99944e29, #b3a0c624);
+  --bf-selected-hover: light-dark(#99944e3d, #9979b924);
+  --bf-focus: light-dark(#624670, #c6b5d7);
+  --bf-primary-text: light-dark(#ffffff, #302831);
+  --bf-success: light-dark(#356240, #9fd3a8);
+  --bf-info: light-dark(#3b5a80, #a9c4e4);
+  --bf-warning: light-dark(#7d5120, #e1b879);
+  --bf-danger: light-dark(#9a4352, #e39aa7);
+  --bf-preferred: light-dark(#78561a, #e3c278);
+}
+
+/* Native popups need opaque backgrounds even when the window is translucent. */
+.bifrost-theme select :is(option, optgroup) {
+  color: var(--bf-text);
+  background-color: var(--bf-menu-bg);
+}
+
+/* ApplicationV2 window chrome. */
+.application.bifrost-theme {
+  color: var(--bf-text);
+  background: var(--bf-bg);
+  border: 1px solid var(--bf-border);
+}
+.application.bifrost-theme > .window-header {
+  color: var(--bf-text);
+  background: var(--bf-field);
+  border-bottom: 1px solid var(--bf-line);
+}
+.application.bifrost-theme > .window-header :is(.window-title, .header-control) {
+  color: var(--bf-text);
+  text-shadow: none;
+}
+.application.bifrost-theme > .window-header .header-control:hover {
+  background: var(--bf-hover);
+}
+.application.bifrost-theme > .window-resize-handle {
+  color: var(--bf-muted);
+}
+/* The surface is translucent in both schemes; Foundry blurs window content only in its dark theme. */
+.application.bifrost-theme > .window-content {
+  backdrop-filter: blur(4px);
+}
+
+/*
+ * Foundry's own controls read these variables, so native buttons, fields and checkboxes inside a themed
+ * root take the palette without per-module rules. Foundry imports core CSS into cascade layers and module
+ * styles unlayered, so these rules override every themed core variant even at zero specificity; `:where()`
+ * keeps them that low so consumer component rules always win. Window header controls keep Foundry's
+ * transparent chrome.
+ */
+:where(.bifrost-theme :is(a.button, button, kbd):not(.window-header *, .controls-dropdown *)) {
+  --button-background-color: var(--bf-field);
+  --button-text-color: var(--bf-text);
+  --button-border-color: var(--bf-line);
+  --button-hover-background-color: var(--bf-hover);
+  --button-hover-border-color: var(--bf-accent);
+  --button-hover-text-color: var(--bf-text);
+  --button-focus-outline-color: var(--bf-focus);
+}
+:where(.bifrost-theme :is(a.button, button).bright:not(.window-header *, .controls-dropdown *)) {
+  --button-background-color: var(--bf-accent);
+  --button-text-color: var(--bf-primary-text);
+  --button-border-color: var(--bf-accent);
+  --button-hover-background-color: color-mix(in srgb, var(--bf-accent) 85%, var(--bf-primary-text));
+  --button-hover-text-color: var(--bf-primary-text);
+}
+:where(.bifrost-theme :is(a.button, button, kbd):is([disabled], :disabled):not(.window-header *, .controls-dropdown *)) {
+  --button-background-color: var(--bf-field);
+  --button-text-color: var(--bf-muted);
+  --button-hover-background-color: var(--bf-field);
+}
+:where(.bifrost-theme :is(input, select, textarea)) {
+  --input-background-color: var(--bf-field);
+  --input-text-color: var(--bf-text);
+  --input-border-color: var(--bf-line);
+  --input-focus-outline-color: var(--bf-focus);
+  --input-placeholder-color: var(--bf-muted);
+  --checkbox-background-color: var(--bf-muted);
+  --checkbox-checked-color: var(--bf-accent);
+  --checkbox-checkmark-color: var(--bf-primary-text);
+  --checkbox-disabled-color: var(--bf-line);
+  accent-color: var(--bf-accent);
+}
+/* Foundry's own disabled variants are layered, so the mapping above would otherwise hide them. */
+:where(.bifrost-theme :is(input, select, textarea):disabled) {
+  --input-text-color: var(--bf-muted);
+}
+:where(.bifrost-theme input:is([type="checkbox"], [type="radio"]):is(:disabled, [readonly])) {
+  --checkbox-background-color: var(--checkbox-disabled-color);
+  --checkbox-checked-color: var(--checkbox-disabled-color);
+}

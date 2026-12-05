@@ -38,10 +38,12 @@ projects/runtime-monitor/
       controller.mjs  RuntimeController：协调瀑布、采样状态、按需画布规模采集与视图刷新
       workbench.mjs   RuntimeMonitorApp（ApplicationV2 自建 DOM、六标签工作台、导出与协同跳转）
       main.mjs        加载即安装早期 Hooks 观察器、init 注册菜单/快捷键、ready 暴露 api 与注册动作
-    styles/runtime-monitor.css
+    styles/
+      runtime-monitor.css  工作台布局与组件样式，颜色只取 Bifrost `--bf-*` 令牌
+      shared/theme.css     Bifrost 共享灰紫主题（由 tools/sync-shared.mjs 生成）
     lang/en.json  lang/cn.json
-  tests/              models、snapshot、sampler 纯逻辑与 probes、workbench 的 jsdom 夹具测试
-  tools/              check-lang.mjs、语法检查与打包脚本
+  tests/              models、snapshot、sampler 纯逻辑，probes、workbench 的 jsdom 夹具与样式约束测试
+  tools/              check-lang.mjs、语法检查、共享主题同步与打包脚本
 ```
 
 `module.json`：id `runtime-monitor`，标题 `Runtime Monitor · 运行态监视器`，版本 `0.2.0`，`"library": true`，兼容 `minimum 13 / verified 13.351 / maximum 13`，**不声明任何 `requires`**。语言映射沿用工作区惯例（`en` 与 `cn`/`zh`/`zh-CN`/`zh-Hans` 指向 `lang/cn.json`），本地化键前缀为 `RUNTIMEMONITOR.`。
@@ -196,6 +198,7 @@ projects/runtime-monitor/
   - `assets`（失败资源）：列出会话内去重后的失败静态资源 URL、类型、次数、时间与触发场景，支持按类型筛选与复制路径。
   - `sampler`（深度采样）：展示最近一次完成或正在进行的深度采样明细（同步 Hook 耗时热点与异步标记、长任务阻塞、帧时间尖峰与 Socket 突发排行）及快捷导出入口。
 - **刷新与焦点**：窗口打开期间每 `500ms` 节流刷新动态读数（帧率、倒计时、Socket 增量），关闭窗口（`close`）立即停止定时刷新与空闲帧采样；重绘时依据 `data-focus-key` 恢复当前控件焦点，搜索框在 `Esc` 时先清空查询再交由 Foundry 关闭窗口。
+- **界面主题**：工作台与工作区其他模组共用 Bifrost 的 `theme.css`（见 [Bifrost 界面主题](../../bifrost/README.md#界面主题)）。`pnpm run sync:shared` 把它同步到 `module/styles/shared/theme.css`，清单在 `runtime-monitor.css` 之前加载；窗口根节点添加 `bifrost-theme`，由共享主题绘制外框、标题栏、原生下拉菜单与 Foundry 原生控件，并按所在宿主的 `--color-scheme` 跟随浅色或深色界面。`runtime-monitor.css` 只描述布局与组件：健康指示、帧率上限、竞争与异步徽章、提示横幅、对端跳转与停止采样按钮分别使用 `--bf-success`、`--bf-warning`、`--bf-info`、`--bf-danger` 的文字色、12% 浅底与 45% 描边；标签页选中态由 `aria-selected` 表达，筛选药丸的开关态由 `aria-pressed` 表达；键盘焦点使用 `--bf-focus` 轮廓。
 
 ## 7. 公开 API 与低耦合协作（`main.mjs`）
 

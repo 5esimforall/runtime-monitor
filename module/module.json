@@ -26,6 +26,7 @@
     "scripts/main.mjs"
   ],
   "styles": [
+    "styles/shared/theme.css",
     "styles/runtime-monitor.css"
   ],
   "languages": [

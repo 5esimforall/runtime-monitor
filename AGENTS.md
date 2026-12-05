@@ -27,5 +27,5 @@
 在项目根目录执行：
 
 - `npm test`：运行全部纯逻辑与 jsdom 夹具测试。
-- `npm run check`：依次校验中英文键一致性与覆盖率（`tools/check-lang.mjs`）、脚本语法（`tools/check-syntax.mjs`）以及严格 TypeScript 类型检查（`tsc --noEmit`）。
+- `npm run check`：依次校验共享主题与同级 `bifrost` 零漂移（`tools/sync-shared.mjs --check`）、中英文键一致性与覆盖率（`tools/check-lang.mjs`）、脚本语法（`tools/check-syntax.mjs`）以及严格 TypeScript 类型检查（`tsc --noEmit`）。
 - `npm run package`：打包 `dist/runtime-monitor-v0.2.0.zip`，包内顶层目录为 `runtime-monitor/`，不包含 `types/`、`tsconfig.json`、`tests/` 或 `node_modules/`。

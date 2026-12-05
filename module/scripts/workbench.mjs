@@ -178,7 +178,7 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
   static DEFAULT_OPTIONS = {
     id: "runtime-monitor-workbench",
     tag: "div",
-    classes: ["runtime-monitor-app"],
+    classes: ["runtime-monitor-app", "bifrost-theme"],
     window: {
       title: "RUNTIMEMONITOR.Title",
       icon: "fa-solid fa-gauge-high",
@@ -884,7 +884,6 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
       const tab = /** @type {HTMLElement} */ (child).dataset.rmTab;
       const selected = tab === this.#state.tab;
       child.setAttribute("aria-selected", String(selected));
-      child.classList.toggle("is-active", selected);
     }
   }
 
@@ -965,7 +964,7 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
         const btn = rmButton({
           action: "select-scene",
           label: `${run.sceneName || run.sceneId || run.id} (${fmtMs(run.totalMs)})`,
-          className: `rm-pill ${run.id === selected.id ? "is-active" : ""}`,
+          className: "rm-pill",
           focusKey: `scene-${run.id}`,
           pressed: run.id === selected.id
         });
@@ -1107,7 +1106,7 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
       rmButton({
         action: "toggle-contended",
         label: l("RUNTIMEMONITOR.Hooks.ContendedOnly"),
-        className: `rm-pill ${this.#state.contendedOnly ? "is-active" : ""}`,
+        className: "rm-pill",
         focusKey: "toggle-contended",
         pressed: this.#state.contendedOnly
       }),
@@ -1464,7 +1463,7 @@ export class RuntimeMonitorApp extends BaseApplicationV2 {
       const btn = rmButton({
         action: "filter-asset-kind",
         label: l(`RUNTIMEMONITOR.AssetKind.${kind}`),
-        className: `rm-pill ${this.#state.assetKind === kind ? "is-active" : ""}`,
+        className: "rm-pill",
         focusKey: `asset-kind-${kind}`,
         pressed: this.#state.assetKind === kind
       });

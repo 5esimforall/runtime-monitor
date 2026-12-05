@@ -15,9 +15,10 @@
   - `module/scripts/controller.mjs`：`RuntimeController`，协调瀑布生命周期、双路帧采样（`canvas.app.ticker` + `rAF`）、按需画布与环境采集、报错计数与界面订阅。
   - `module/scripts/workbench.mjs`：`RuntimeMonitorApp`（`ApplicationV2` 直接构建 DOM、6 标签工作台、500ms 节流刷新、`data-focus-key` 焦点恢复与 `Esc` 清除搜索）。
   - `module/scripts/main.mjs`：以 `"library": true` 优先级安装早期 `Hooks` 与 `libWrapper` 观察器、`init` 注册设置/菜单/快捷键、`ready` 暴露 `RuntimeMonitorApi` 并向可选 `sidebar-layout` 注册动作。
+  - `module/styles/`：`runtime-monitor.css` 工作台样式，以及由 `tools/sync-shared.mjs` 从同级 `bifrost` 生成的共享主题 `shared/theme.css`。
 - `types/`：`api.d.ts` 与 `foundry.d.ts` 类型声明（位于 `module/` 之外）。
-- `tools/`：`check-lang.mjs`、`check-syntax.mjs`、`package.mjs`。
-- `tests/`：`models.test.mjs`、`snapshot.test.mjs`、`sampler.test.mjs`、`probes.test.mjs`、`workbench.test.mjs`。
+- `tools/`：`check-lang.mjs`、`check-syntax.mjs`、`sync-shared.mjs`、`package.mjs`。
+- `tests/`：`models.test.mjs`、`snapshot.test.mjs`、`sampler.test.mjs`、`probes.test.mjs`、`workbench.test.mjs`、`style.test.mjs`。
 
 ## 开发与验证
 
@@ -33,7 +34,8 @@ npm run check
 
 - `npm test`：运行 `node --test tests/*.test.mjs`（覆盖纯领域逻辑与 jsdom/Foundry 夹具测试）。
 - `npm run typecheck`：运行 `tsc --noEmit` 检查 `types/**/*.d.ts` 与 `module/**/*.mjs`（全部启用 `// @ts-check`）。
-- `npm run check`：依次执行 `node tools/check-lang.mjs`、`node tools/check-syntax.mjs` 与 `npm run typecheck`。
+- `npm run check`：依次执行 `node tools/sync-shared.mjs --check`（共享主题与同级 `bifrost` 零漂移，缺少 `bifrost` 检出时跳过）、`node tools/check-lang.mjs`、`node tools/check-syntax.mjs` 与 `tsc --noEmit`。
+- `npm run sync:shared`：从同级 `bifrost` 重新生成 `module/styles/shared/theme.css`。
 - `npm run package`：执行 `node tools/package.mjs`，仅将 `module/` 打包至 `dist/runtime-monitor-v0.2.0.zip`（顶层目录为 `runtime-monitor/`，排除 `.DS_Store` 与 `.claude/`）。
 
 自动测试基于 Node 与 `jsdom` 模拟夹具，实际 Foundry 页面行为（100+ 模组重度世界启动瀑布、真实 `core.maxFPS` / `core.noCanvas` 切换与真实丢失纹理/音频捕获）需在隔离 Foundry V13 实例中另行核验。

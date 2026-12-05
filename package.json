@@ -6,7 +6,8 @@
   "scripts": {
     "test": "node --test tests/*.test.mjs",
     "typecheck": "tsc --noEmit",
-    "check": "node tools/check-lang.mjs && node tools/check-syntax.mjs && tsc --noEmit",
+    "check": "node tools/sync-shared.mjs --check && node tools/check-lang.mjs && node tools/check-syntax.mjs && tsc --noEmit",
+    "sync:shared": "node tools/sync-shared.mjs",
     "package": "node tools/package.mjs"
   },
   "devDependencies": {
