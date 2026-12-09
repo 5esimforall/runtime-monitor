@@ -108,3 +108,45 @@
   --checkbox-background-color: var(--checkbox-disabled-color);
   --checkbox-checked-color: var(--checkbox-disabled-color);
 }
+
+/* Single-value selects draw an inset chevron instead of the browser's edge-hugging arrow. */
+.bifrost-theme select:not([multiple], [size]:not([size="1"])) {
+  appearance: none;
+  -webkit-appearance: none;
+}
+.bifrost-theme select:not([multiple], [size]:not([size="1"]))::picker-icon {
+  display: none;
+}
+:where(.bifrost-theme select:not([multiple], [size]:not([size="1"]))) {
+  padding-inline: 8px 28px;
+  white-space: nowrap;
+  align-items: center;
+  border: 1px solid var(--bf-line);
+  border-radius: 4px;
+  color: var(--bf-text);
+  background-color: var(--bf-field);
+  background-image:
+    linear-gradient(45deg, transparent calc(50% - 1px), var(--bf-muted) calc(50% - 0.5px), var(--bf-muted) calc(50% + 0.5px), transparent calc(50% + 1px)),
+    linear-gradient(135deg, transparent calc(50% - 1px), var(--bf-muted) calc(50% - 0.5px), var(--bf-muted) calc(50% + 0.5px), transparent calc(50% + 1px));
+  background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+  cursor: pointer;
+}
+:where(.bifrost-theme select:not([multiple], [size]:not([size="1"])):hover:not(:disabled)) {
+  border-color: var(--bf-accent);
+  background-color: var(--bf-hover);
+}
+:where(.bifrost-theme select:disabled) {
+  cursor: default;
+}
+@media (forced-colors: active) {
+  .bifrost-theme select:not([multiple], [size]:not([size="1"])) {
+    appearance: auto;
+    -webkit-appearance: auto;
+    background-image: none;
+  }
+  .bifrost-theme select:not([multiple], [size]:not([size="1"]))::picker-icon {
+    display: revert;
+  }
+}
