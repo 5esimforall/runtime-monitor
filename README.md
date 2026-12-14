@@ -25,25 +25,25 @@
 在项目根目录执行：
 
 ```sh
-npm ci
-npm test
-npm run check
+pnpm install --frozen-lockfile
+pnpm test
+pnpm run check
 ```
 
 脚本说明：
 
-- `npm test`：运行 `node --test tests/*.test.mjs`（覆盖纯领域逻辑与 jsdom/Foundry 夹具测试）。
-- `npm run typecheck`：运行 `tsc --noEmit` 检查 `types/**/*.d.ts` 与 `module/**/*.mjs`（全部启用 `// @ts-check`）。
-- `npm run check`：依次执行 `node tools/sync-shared.mjs --check`（共享主题与同级 `bifrost` 零漂移，缺少 `bifrost` 检出时跳过）、`node tools/check-lang.mjs`、`node tools/check-syntax.mjs` 与 `tsc --noEmit`。
-- `npm run sync:shared`：从同级 `bifrost` 重新生成 `module/styles/shared/theme.css`。
-- `npm run package`：执行 `node tools/package.mjs`，仅将 `module/` 打包至 `dist/runtime-monitor-v0.2.0.zip`（顶层目录为 `runtime-monitor/`，排除 `.DS_Store` 与 `.claude/`）。
+- `pnpm test`：运行 `node --test tests/*.test.mjs`（覆盖纯领域逻辑与 jsdom/Foundry 夹具测试）。
+- `pnpm run typecheck`：运行 `tsc --noEmit` 检查 `types/**/*.d.ts` 与 `module/**/*.mjs`（全部启用 `// @ts-check`）。
+- `pnpm run check`：依次执行 `node tools/sync-shared.mjs --check`（共享主题与同级 `bifrost` 零漂移，缺少 `bifrost` 检出时跳过）、`node tools/check-lang.mjs`、`node tools/check-syntax.mjs` 与 `tsc --noEmit`。
+- `pnpm run sync:shared`：从同级 `bifrost` 重新生成 `module/styles/shared/theme.css`。
+- `pnpm run package`：执行 `node tools/package.mjs`，仅将 `module/` 打包至 `dist/runtime-monitor-v0.2.0.zip`（顶层目录为 `runtime-monitor/`，排除 `.DS_Store` 与 `.claude/`）。
 
 自动测试基于 Node 与 `jsdom` 模拟夹具，实际 Foundry 页面行为（100+ 模组重度世界启动瀑布、真实 `core.maxFPS` / `core.noCanvas` 切换与真实丢失纹理/音频捕获）需在隔离 Foundry V13 实例中另行核验。
 
 ## 打包与部署
 
 ```sh
-npm run package
+pnpm run package
 unzip -l dist/runtime-monitor-v0.2.0.zip
 ```
 
